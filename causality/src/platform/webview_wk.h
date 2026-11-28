@@ -62,6 +62,9 @@
 - (void)teardown;
 @end
 
+/** User defaults key listing the capture grants a user has approved. */
+static NSString *const kCaptureGrantsKey = @"CaWebViewCaptureGrants";
+
 /** Resolve the host behind an opaque native handle. */
 static inline CaWebKitHost *ca_wk_host(const Ca_WebViewNative *native)
 {

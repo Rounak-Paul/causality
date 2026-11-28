@@ -110,6 +110,8 @@ typedef struct Ca_WebViewDesc {
     const char          *html;           /* initial document, loaded relative to base_url    */
     const char          *base_url;       /* base for html and its relative links (optional)  */
     const char          *user_agent;     /* custom user agent (optional)                     */
+    const char          *application_name; /* product tokens appended to the default user
+                                              agent (optional, WKWebView only)               */
     const char          *init_script;    /* JavaScript run at document start in every frame  */
     Ca_WebViewEventFn    on_event;       /* optional                                         */
     Ca_WebViewNavigateFn on_navigate;    /* optional; null allows every navigation           */
@@ -133,6 +135,11 @@ CA_API bool ca_webview_supported(void);
  *          engine failed to start.
  */
 CA_API Ca_WebView *ca_webview(const Ca_WebViewDesc *desc);
+
+/* Forget the camera and microphone access the user has granted to sites, so
+ * each is asked again. Grants are remembered on WKWebView; elsewhere the engine
+ * owns them and this does nothing. */
+CA_API void ca_webview_forget_permissions(void);
 
 /* Close a script-opened page that will not be shown. NULL is ignored. */
 CA_API void ca_webview_popup_discard(Ca_WebViewPopup *popup);

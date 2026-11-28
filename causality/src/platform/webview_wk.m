@@ -64,6 +64,7 @@ static NSURL *unused_destination(NSURL *directory, NSString *name)
 
 @implementation CaWebViewDownload
 
+/** Downloads in progress, retained until each reports its outcome. */
 + (NSMutableSet<CaWebViewDownload *> *)active
 {
     static NSMutableSet<CaWebViewDownload *> *active;
@@ -72,6 +73,7 @@ static NSURL *unused_destination(NSURL *directory, NSString *name)
     return active;
 }
 
+/** Take over a download started by host's page. */
 + (void)track:(WKDownload *)download host:(CaWebKitHost *)host
 {
     CaWebViewDownload *tracker = [CaWebViewDownload new];
@@ -137,6 +139,10 @@ decideDestinationUsingResponse:(NSURLResponse *)response
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     self.documentScript = desc->init_script ? [NSString stringWithUTF8String:desc->init_script] : nil;
     self.devtools = desc->devtools;
+    NSString *application = desc->application_name
+        ? [NSString stringWithUTF8String:desc->application_name] : nil;
+    if (application)
+        config.applicationNameForUserAgent = application;
     if (desc->devtools)
         [config.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
     [self installScriptsOn:config];
@@ -408,6 +414,11 @@ void ca_webview_native_destroy(Ca_WebViewNative *native)
     if (!native) return;
     CaWebKitHost *host = (__bridge_transfer CaWebKitHost *)native;
     [host teardown];
+}
+
+void ca_webview_native_forget_permissions(void)
+{
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kCaptureGrantsKey];
 }
 
 bool ca_webview_native_adopt(Ca_WebViewNative *native, Ca_Window *window, Ca_WebView *owner)

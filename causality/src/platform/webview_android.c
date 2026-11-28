@@ -955,6 +955,10 @@ Ca_WebViewNative *ca_webview_native_create(Ca_Window *window, Ca_WebView *owner,
     return native;
 }
 
+void ca_webview_native_forget_permissions(void)
+{
+}
+
 bool ca_webview_native_adopt(Ca_WebViewNative *native, Ca_Window *window, Ca_WebView *owner)
 {
     (void)native;

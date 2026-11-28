@@ -303,6 +303,11 @@ void ca_webview_host_new_window(Ca_WebView *owner, const Ca_WebViewState *state,
         ca_webview_native_destroy(popup);
 }
 
+void ca_webview_forget_permissions(void)
+{
+    ca_webview_native_forget_permissions();
+}
+
 void ca_webview_popup_discard(Ca_WebViewPopup *popup)
 {
     ca_webview_native_destroy((Ca_WebViewNative *)popup);

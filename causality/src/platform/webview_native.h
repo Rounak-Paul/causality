@@ -64,6 +64,9 @@ Ca_WebViewNative *ca_webview_native_create(Ca_Window *window, Ca_WebView *owner,
  */
 bool ca_webview_native_adopt(Ca_WebViewNative *native, Ca_Window *window, Ca_WebView *owner);
 
+/** Forget remembered capture grants. Backends that remember none leave this empty. */
+void ca_webview_native_forget_permissions(void);
+
 /** Detach from the window and release the engine. After return no host callback fires. */
 void ca_webview_native_destroy(Ca_WebViewNative *native);
 

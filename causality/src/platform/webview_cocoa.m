@@ -195,6 +195,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
     else [self presentPendingDialog];
 }
 
+/** Present the oldest queued dialog when the page is visible and no sheet is up. */
 - (void)presentPendingDialog
 {
     if (self.clip.hidden || self.window.attachedSheet || !self.pendingDialogs.count) return;
@@ -263,6 +264,48 @@ completionHandler:(void (^)(NSString *))handler
     alert.accessoryView = field;
     [self presentAlert:alert frame:frame completion:^(NSModalResponse response) {
         handler(response == NSAlertFirstButtonReturn ? field.stringValue : nil);
+    }];
+}
+
+/** Name an origin including any non-default port. */
+static NSString *origin_text(WKSecurityOrigin *origin)
+{
+    NSString *text = [NSString stringWithFormat:@"%@://%@", origin.protocol, origin.host];
+    return origin.port ? [text stringByAppendingFormat:@":%ld", (long)origin.port] : text;
+}
+
+/*
+ * Ask once per requesting site, embedding page and device. Approvals are remembered;
+ * refusals are not, so a mistaken one can be retried. macOS separately asks whether
+ * the application itself may use the device.
+ */
+- (void)webView:(WKWebView *)webView
+requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+decisionHandler:(void (^)(WKPermissionDecision))handler API_AVAILABLE(macos(12.0))
+{
+    NSString *device = type == WKMediaCaptureTypeCamera ? @"camera"
+        : type == WKMediaCaptureTypeMicrophone ? @"microphone" : @"camera and microphone";
+    NSString *grant = [NSString stringWithFormat:@"%@ %@ %@", origin_text(origin),
+                       webView.URL.host ?: @"", device];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([[defaults stringArrayForKey:kCaptureGrantsKey] containsObject:grant]) {
+        handler(WKPermissionDecisionGrant);
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"Allow \u201c%@\u201d to use your %@?",
+                         origin.host, device];
+    [alert addButtonWithTitle:@"Allow"];
+    [alert addButtonWithTitle:@"Don\u2019t Allow"];
+    [self presentAlert:alert frame:frame completion:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) {
+            handler(WKPermissionDecisionDeny);
+            return;
+        }
+        NSArray<NSString *> *granted = [defaults stringArrayForKey:kCaptureGrantsKey] ?: @[];
+        [defaults setObject:[granted arrayByAddingObject:grant] forKey:kCaptureGrantsKey];
+        handler(WKPermissionDecisionGrant);
     }];
 }
 
