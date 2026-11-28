@@ -63,6 +63,10 @@ static const unsigned short kHostKeyCodeF9 = 101;
 @property (nonatomic, weak) NSWindow *window;
 @property (nonatomic, strong) CaWebViewClip *clip;
 @property (nonatomic, strong) id keyMonitor;
+@property (nonatomic, strong) NSMutableArray<void (^)(BOOL)> *pendingDialogs;
+@property (nonatomic, weak) NSWindow *sheet;
+- (BOOL)attachToWindow:(NSWindow *)window configuration:(WKWebViewConfiguration *)config
+           description:(const Ca_WebViewDesc *)desc;
 - (void)applyFrame:(const Ca_WebViewFrame *)frame;
 @end
 
@@ -95,6 +99,53 @@ static const unsigned short kHostKeyCodeF9 = 101;
                      fabs(frame->clip_h - frame->h) < kFrameEpsilon;
     self.clip.layer.cornerRadius = unclipped ? frame->corner_radius : 0.0;
     self.clip.hidden = NO;
+    [self presentPendingDialog];
+}
+
+- (BOOL)attachToWindow:(NSWindow *)window configuration:(WKWebViewConfiguration *)config
+           description:(const Ca_WebViewDesc *)desc
+{
+    NSView *content = window.contentView;
+    if (!content) return NO;
+    self.window = window;
+
+    CaWebViewClip *clip = [[CaWebViewClip alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
+    clip.wantsLayer = YES;
+    clip.layer.masksToBounds = YES;
+    clip.hidden = YES;
+
+    CaWebViewPage *page = [[CaWebViewPage alloc] initWithFrame:clip.bounds configuration:config];
+    if (desc && desc->transparent) {
+        @try { [page setValue:@NO forKey:@"drawsBackground"]; }
+        @catch (NSException *exception) {}
+    }
+    [clip addSubview:page];
+    /* The content view hosts a CAMetalLayer as its layer, and AppKit does not
+       composite subviews of a layer-hosting view. Sit beside it instead. */
+    NSView *parent = content.superview ?: content;
+    [parent addSubview:clip positioned:NSWindowAbove relativeTo:content];
+
+    self.clip = clip;
+    [self adoptPage:page description:desc];
+    [self installKeyMonitor];
+    return YES;
+}
+
+- (CaWebKitHost *)makePopupHost:(WKWebViewConfiguration *)configuration
+{
+    CaWebViewHost *popup = [CaWebViewHost new];
+    popup.documentScript = self.documentScript;
+    popup.devtools = self.devtools;
+    [popup installScriptsOn:configuration];
+    if (![popup attachToWindow:self.window configuration:configuration description:NULL])
+        return nil;
+    popup.page.customUserAgent = self.page.customUserAgent;
+    return popup;
+}
+
+- (BOOL)moveToWindow:(Ca_Window *)window
+{
+    return window->platform_handle && glfwGetCocoaWindow(window->platform_handle) == self.window;
 }
 
 /** Route host-reserved keys to the window's own input instead of the page. */
@@ -119,20 +170,64 @@ static const unsigned short kHostKeyCodeF9 = 101;
     self.keyMonitor = nil;
     if ([self hasFocus]) [self.window makeFirstResponder:self.window.contentView];
     [super teardown];
+    NSArray<void (^)(BOOL)> *dialogs = [self.pendingDialogs copy];
+    self.pendingDialogs = nil;
+    for (void (^dialog)(BOOL) in dialogs) dialog(NO);
+    if (self.sheet) [self.window endSheet:self.sheet returnCode:NSModalResponseCancel];
     [self.clip removeFromSuperview];
 }
 
 #pragma mark WKUIDelegate dialogs
 
-/** Run alert as a sheet on the host window; completion receives the pressed button. */
-- (void)presentAlert:(NSAlert *)alert completion:(void (^)(NSModalResponse))completion
+/**
+ * Show a dialog as a sheet once this page is on screen and the window has no other sheet.
+ * dialog receives YES to present itself, or NO to answer as cancelled.
+ */
+- (void)enqueueDialog:(void (^)(BOOL present))dialog
 {
-    NSWindow *window = self.window;
-    if (!window) {
-        completion(NSModalResponseCancel);
+    if (self.tornDown || !self.window) {
+        dialog(NO);
         return;
     }
-    [alert beginSheetModalForWindow:window completionHandler:completion];
+    if (!self.pendingDialogs) self.pendingDialogs = [NSMutableArray array];
+    [self.pendingDialogs addObject:[dialog copy]];
+    if (self.clip.hidden) [self publish:CA_WEBVIEW_EVENT_DIALOG_PENDING detail:nil];
+    else [self presentPendingDialog];
+}
+
+- (void)presentPendingDialog
+{
+    if (self.clip.hidden || self.window.attachedSheet || !self.pendingDialogs.count) return;
+    void (^dialog)(BOOL) = self.pendingDialogs.firstObject;
+    [self.pendingDialogs removeObjectAtIndex:0];
+    dialog(YES);
+}
+
+/** Track a presented sheet and continue with the next queued dialog when it ends. */
+- (void)sheetEnded
+{
+    self.sheet = nil;
+    __weak CaWebViewHost *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf presentPendingDialog]; });
+}
+
+/** Queue an alert naming the requesting site; completion receives the pressed button. */
+- (void)presentAlert:(NSAlert *)alert frame:(WKFrameInfo *)frame
+          completion:(void (^)(NSModalResponse))completion
+{
+    NSString *host = frame.securityOrigin.host;
+    if (host.length) alert.informativeText = [NSString stringWithFormat:@"From %@", host];
+    [self enqueueDialog:^(BOOL present) {
+        if (!present) {
+            completion(NSModalResponseCancel);
+            return;
+        }
+        self.sheet = alert.window;
+        [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+            completion(response);
+            [self sheetEnded];
+        }];
+    }];
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message
@@ -140,7 +235,7 @@ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))handler
 {
     NSAlert *alert = [NSAlert new];
     alert.messageText = message;
-    [self presentAlert:alert completion:^(NSModalResponse response) { handler(); }];
+    [self presentAlert:alert frame:frame completion:^(NSModalResponse response) { handler(); }];
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
@@ -150,7 +245,7 @@ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))handler
     alert.messageText = message;
     [alert addButtonWithTitle:@"OK"];
     [alert addButtonWithTitle:@"Cancel"];
-    [self presentAlert:alert completion:^(NSModalResponse response) {
+    [self presentAlert:alert frame:frame completion:^(NSModalResponse response) {
         handler(response == NSAlertFirstButtonReturn);
     }];
 }
@@ -166,7 +261,7 @@ completionHandler:(void (^)(NSString *))handler
     NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
     field.stringValue = defaultText ?: @"";
     alert.accessoryView = field;
-    [self presentAlert:alert completion:^(NSModalResponse response) {
+    [self presentAlert:alert frame:frame completion:^(NSModalResponse response) {
         handler(response == NSAlertFirstButtonReturn ? field.stringValue : nil);
     }];
 }
@@ -175,16 +270,19 @@ completionHandler:(void (^)(NSString *))handler
 runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
 initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))handler
 {
-    NSWindow *window = self.window;
-    if (!window) {
-        handler(nil);
-        return;
-    }
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
     panel.canChooseDirectories = parameters.allowsDirectories;
-    [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
-        handler(response == NSModalResponseOK ? panel.URLs : nil);
+    [self enqueueDialog:^(BOOL present) {
+        if (!present) {
+            handler(nil);
+            return;
+        }
+        self.sheet = panel;
+        [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+            handler(response == NSModalResponseOK ? panel.URLs : nil);
+            [self sheetEnded];
+        }];
     }];
 }
 
@@ -206,33 +304,10 @@ Ca_WebViewNative *ca_webview_native_create(Ca_Window *window, Ca_WebView *owner,
     if (![NSThread isMainThread] || !window->platform_handle) return NULL;
     @autoreleasepool {
         NSWindow *nswindow = glfwGetCocoaWindow(window->platform_handle);
-        NSView *content = nswindow.contentView;
-        if (!content) return NULL;
-
         CaWebViewHost *host = [CaWebViewHost new];
         host.owner = owner;
-        host.window = nswindow;
         WKWebViewConfiguration *config = [host makeConfigurationFor:desc];
-
-        CaWebViewClip *clip = [[CaWebViewClip alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
-        clip.wantsLayer = YES;
-        clip.layer.masksToBounds = YES;
-        clip.hidden = YES;
-
-        CaWebViewPage *page = [[CaWebViewPage alloc] initWithFrame:clip.bounds configuration:config];
-        if (desc->transparent) {
-            @try { [page setValue:@NO forKey:@"drawsBackground"]; }
-            @catch (NSException *exception) {}
-        }
-        [clip addSubview:page];
-        /* The content view hosts a CAMetalLayer as its layer, and AppKit does not
-           composite subviews of a layer-hosting view. Sit beside it instead. */
-        NSView *parent = content.superview ?: content;
-        [parent addSubview:clip positioned:NSWindowAbove relativeTo:content];
-
-        host.clip = clip;
-        [host adoptPage:page description:desc];
-        [host installKeyMonitor];
+        if (![host attachToWindow:nswindow configuration:config description:desc]) return NULL;
         return (__bridge_retained Ca_WebViewNative *)host;
     }
 }

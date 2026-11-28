@@ -24,12 +24,27 @@
  */
 @interface CaWebKitHost : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic) Ca_WebView *owner;
+@property (nonatomic, readonly) BOOL tornDown;
+@property (nonatomic, copy) NSString *documentScript;
+@property (nonatomic) BOOL devtools;
 @property (nonatomic, strong) WKWebView *page;
 @property (nonatomic, strong) WKUserContentController *controller;
 @property (nonatomic, strong) CaWebViewMessageProxy *proxy;
 
 /** Build a configuration carrying the JavaScript bridge, the init script and developer settings. */
 - (WKWebViewConfiguration *)makeConfigurationFor:(const Ca_WebViewDesc *)desc;
+
+/** Install the bridge and init script on a configuration, replacing its content controller. */
+- (void)installScriptsOn:(WKWebViewConfiguration *)config;
+
+/**
+ * Create an unowned host for a script-opened window using the engine's configuration.
+ * Platforms without popup support return nil.
+ */
+- (CaWebKitHost *)makePopupHost:(WKWebViewConfiguration *)configuration;
+
+/** Bind to a window when a popup is adopted. Returns NO when the platform cannot move it. */
+- (BOOL)moveToWindow:(Ca_Window *)window;
 
 /** Take ownership of a page created from makeConfigurationFor: and wire delegates and observers. */
 - (void)adoptPage:(WKWebView *)page description:(const Ca_WebViewDesc *)desc;

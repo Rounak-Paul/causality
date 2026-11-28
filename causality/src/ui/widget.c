@@ -4278,7 +4278,11 @@ Ca_Viewport *ca_viewport(const Ca_ViewportDesc *desc)
 Ca_WebView *ca_webview(const Ca_WebViewDesc *desc)
 {
     assert(g_ctx.active);
-    if (!desc || !ca_webview_supported()) return NULL;
+    if (!desc) return NULL;
+    if (!ca_webview_supported()) {
+        ca_webview_popup_discard(desc->popup);
+        return NULL;
+    }
 
     Ca_Window *win = g_ctx.window;
     const char *next_key = consume_next_key();
@@ -4294,9 +4298,13 @@ Ca_WebView *ca_webview(const Ca_WebViewDesc *desc)
 
     bool reused = false;
     Ca_Node *node = claim_child(&nd, CA_WIDGET_WEBVIEW, CA_ELEM_DIV, id, &reused);
-    if (!node) return NULL;
+    if (!node) {
+        ca_webview_popup_discard(desc->popup);
+        return NULL;
+    }
     if (reused && node->widget_type == CA_WIDGET_WEBVIEW && node->widget) {
         Ca_WebView *view = node->widget;
+        ca_webview_popup_discard(desc->popup);
         node->desc.hidden = false;
         if (id) snprintf(node->id, CA_NODE_ID_MAX, "%s", id);
         if (desc->style) snprintf(node->classes, CA_NODE_CLASS_MAX, "%s", desc->style);
@@ -4306,6 +4314,7 @@ Ca_WebView *ca_webview(const Ca_WebViewDesc *desc)
 
     Ca_WebView *view = ca_pool_acquire(&win->webview_pool);
     if (!view) {
+        ca_webview_popup_discard(desc->popup);
         ca_node_remove(node);
         return NULL;
     }

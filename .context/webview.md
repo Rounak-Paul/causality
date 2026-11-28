@@ -16,7 +16,9 @@ Platform-native web engine hosted as a child view over a layout node, like Tauri
 - Events are delivered synchronously from the engine callbacks (UI thread, inside event pump). `dispatch_depth`/`release_pending` defer node removal triggered from inside a callback (signal writes flush builders synchronously). `CaWebViewHost publish:` also holds a precise-lifetime self guard.
 - JS bridge: `window.causality.postMessage(v)` (main frame only, string or JSON) → `CA_WEBVIEW_EVENT_MESSAGE`; `ca_webview_post_message` → `causality` CustomEvent on window. Message literal escaper handles quotes, control chars, U+2028/9.
 - Focus: pointer press elsewhere (`mouse_click_this_frame` outside the clip) returns first responder to the content view; while the web view is first responder Causality's `focused_node` is cleared. `CaWebViewPage` forwards Cmd+C/X/V/A/Z because GLFW's menu has no Edit menu.
-- JS dialogs (alert/confirm/prompt) and `<input type=file>` use sheets on the host window. `window.open`/`target=_blank` → `CA_WEBVIEW_EVENT_NEW_WINDOW`; no window is created.
+- JS dialogs (alert/confirm/prompt) and `<input type=file>` use sheets on the host window. Dialogs queue while the page is hidden (`DIALOG_PENDING`), name the requesting host, and answer as cancelled on teardown.
+- `window.open`/`target=_blank` → `NEW_WINDOW`. WKWebView on macOS creates the page and passes it as `event->popup`; adopt it with `Ca_WebViewDesc.popup` or `ca_webview_popup_discard`. Other backends pass NULL and stub `ca_webview_native_adopt`. `window.close()` → `CLOSE_REQUESTED`.
+- Links WebKit cannot load → cancelled, `EXTERNAL_URL` when user-activated. Attachments, unshowable types and `download` links save to ~/Downloads with quarantine (`CaWebViewDownload`, outlives its view) → `DOWNLOAD_*` events (WKWebView only).
 
 - Host keys: a local NSEvent monitor forwards F9 (debug overlay) from a focused web view to the GLFW content view, otherwise WebKit swallows it. While `window->debug_overlay` is on, web views are hidden (the overlay is Vulkan-drawn beneath them) and focus returns to the content view. `ca_window_input_key` wakes the idle loop on F9.
 

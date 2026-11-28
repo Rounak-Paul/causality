@@ -955,6 +955,14 @@ Ca_WebViewNative *ca_webview_native_create(Ca_Window *window, Ca_WebView *owner,
     return native;
 }
 
+bool ca_webview_native_adopt(Ca_WebViewNative *native, Ca_Window *window, Ca_WebView *owner)
+{
+    (void)native;
+    (void)window;
+    (void)owner;
+    return false;
+}
+
 void ca_webview_native_destroy(Ca_WebViewNative *native)
 {
     if (!native) return;

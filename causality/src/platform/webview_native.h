@@ -55,6 +55,15 @@ void ca_webview_native_pump(Ca_Window *window);
 Ca_WebViewNative *ca_webview_native_create(Ca_Window *window, Ca_WebView *owner,
                                            const Ca_WebViewDesc *desc);
 
+/**
+ * Bind an unowned view, created by the engine for a script-opened window, to owner. The backend
+ * reports the current state with ca_webview_host_state and raises no events from this call.
+ * Only backends that pass views to ca_webview_host_new_window need to return true.
+ *
+ * @return false when native cannot be adopted into window.
+ */
+bool ca_webview_native_adopt(Ca_WebViewNative *native, Ca_Window *window, Ca_WebView *owner);
+
 /** Detach from the window and release the engine. After return no host callback fires. */
 void ca_webview_native_destroy(Ca_WebViewNative *native);
 
@@ -82,6 +91,21 @@ bool ca_webview_native_has_focus(const Ca_WebViewNative *native);
 /** Record state and notify the user's event callback. detail may be NULL. */
 void ca_webview_host_event(Ca_WebView *owner, Ca_WebViewEventType type,
                            const Ca_WebViewState *state, const char *detail);
+
+/** Record state without notifying the user. */
+void ca_webview_host_state(Ca_WebView *owner, const Ca_WebViewState *state);
+
+/**
+ * Report a script's request for a new window.
+ *
+ * @param owner Opening view.
+ * @param state Opening view's current state.
+ * @param url   Requested address; may be NULL.
+ * @param popup Unowned view already created for the window, or NULL. Ownership passes to the
+ *              host, which destroys it when nothing claims it.
+ */
+void ca_webview_host_new_window(Ca_WebView *owner, const Ca_WebViewState *state, const char *url,
+                                Ca_WebViewNative *popup);
 
 /** Ask the user's navigation policy whether url may load. */
 bool ca_webview_host_allow_navigation(Ca_WebView *owner, const char *url);

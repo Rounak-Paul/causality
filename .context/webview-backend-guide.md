@@ -37,6 +37,8 @@ semantics: `include/ca_webview.h`.
   need to live for the call): LOAD_STARTED, LOAD_FINISHED, LOAD_FAILED (detail = description; do NOT
   report user/engine cancellations), URL_CHANGED, TITLE_CHANGED, PROGRESS_CHANGED, HISTORY_CHANGED,
   MESSAGE, NEW_WINDOW (never open a window; detail = target url), PROCESS_TERMINATED.
+- `adopt`: only backends that pass a page to `ca_webview_host_new_window` implement it; others
+  return false. Report state with `ca_webview_host_state` and raise no events from it.
 - Navigation policy: before each main-frame navigation call `ca_webview_host_allow_navigation`
   synchronously and cancel when it returns false. Sub-frame navigations are always allowed.
 - `eval`: run the script in the main frame; on completion call `ca_webview_host_eval_done(owner,

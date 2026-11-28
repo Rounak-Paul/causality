@@ -47,6 +47,9 @@
 
 typedef struct Ca_WebView Ca_WebView;
 
+/* A page the engine opened on a script's behalf, not yet bound to a widget. */
+typedef struct Ca_WebViewPopup Ca_WebViewPopup;
+
 /* Kinds of Ca_WebViewEvent. */
 typedef enum Ca_WebViewEventType {
     CA_WEBVIEW_EVENT_LOAD_STARTED,       /* navigation began                               */
@@ -59,6 +62,12 @@ typedef enum Ca_WebViewEventType {
     CA_WEBVIEW_EVENT_MESSAGE,            /* detail holds a window.causality.postMessage    */
     CA_WEBVIEW_EVENT_NEW_WINDOW,         /* page asked for a new window; detail is its url */
     CA_WEBVIEW_EVENT_PROCESS_TERMINATED, /* web content process died; page is blank        */
+    CA_WEBVIEW_EVENT_CLOSE_REQUESTED,    /* a script closed the window; remove the view    */
+    CA_WEBVIEW_EVENT_DIALOG_PENDING,     /* a hidden view waits to show a dialog           */
+    CA_WEBVIEW_EVENT_EXTERNAL_URL,       /* detail is a followed link the engine can't load */
+    CA_WEBVIEW_EVENT_DOWNLOAD_STARTED,   /* detail is the destination path                 */
+    CA_WEBVIEW_EVENT_DOWNLOAD_FINISHED,  /* detail is the saved file's path                */
+    CA_WEBVIEW_EVENT_DOWNLOAD_FAILED,    /* detail holds the error description             */
 } Ca_WebViewEventType;
 
 /* State snapshot delivered with every event. Strings are borrowed for the
@@ -72,6 +81,11 @@ typedef struct Ca_WebViewEvent {
     bool        loading;
     bool        can_go_back;
     bool        can_go_forward;
+    /* With CA_WEBVIEW_EVENT_NEW_WINDOW, the page the engine created, or NULL
+     * when the engine cannot provide one and only detail is available. The
+     * callback owns it and must hand it to ca_webview through
+     * Ca_WebViewDesc.popup or release it with ca_webview_popup_discard. */
+    Ca_WebViewPopup *popup;
 } Ca_WebViewEvent;
 
 /* Observes view state changes, loads, and messages posted by the page. */
@@ -90,6 +104,8 @@ typedef void (*Ca_WebViewEvalFn)(Ca_WebView *view, bool ok, const char *json,
 
 typedef struct Ca_WebViewDesc {
     float                width, height;  /* display size (0 = fill available space)          */
+    Ca_WebViewPopup     *popup;          /* adopt a script-opened page; consumed by the call,
+                                            and replaces url and html                         */
     const char          *url;            /* initial address; ignored when html is set        */
     const char          *html;           /* initial document, loaded relative to base_url    */
     const char          *base_url;       /* base for html and its relative links (optional)  */
@@ -117,6 +133,9 @@ CA_API bool ca_webview_supported(void);
  *          engine failed to start.
  */
 CA_API Ca_WebView *ca_webview(const Ca_WebViewDesc *desc);
+
+/* Close a script-opened page that will not be shown. NULL is ignored. */
+CA_API void ca_webview_popup_discard(Ca_WebViewPopup *popup);
 
 /* Replace the event, navigation and user data callbacks on an existing view. */
 CA_API void ca_webview_set_callbacks(Ca_WebView *view, Ca_WebViewEventFn on_event,

@@ -42,6 +42,12 @@ typedef struct {
     int  history;
     int  new_windows;
     int  terminated;
+    int  closes;
+    int  pending_dialogs;
+    Ca_WebViewPopup *popup;
+    Ca_Signal *show_popup;
+    Ca_WebView *popup_view;
+    int  popup_closes;
     int  started;
     char last_message[512];
     char title[64];
@@ -78,11 +84,23 @@ static void on_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *data)
     case CA_WEBVIEW_EVENT_NEW_WINDOW:
         probe->new_windows++;
         snprintf(probe->new_window_url, sizeof probe->new_window_url, "%s", event->detail);
+        ca_webview_popup_discard(probe->popup);
+        probe->popup = event->popup;
         break;
+    case CA_WEBVIEW_EVENT_CLOSE_REQUESTED: probe->closes++; break;
+    case CA_WEBVIEW_EVENT_DIALOG_PENDING: probe->pending_dialogs++; break;
     case CA_WEBVIEW_EVENT_PROCESS_TERMINATED: probe->terminated++; break;
     default: break;
     }
     (void)view;
+}
+
+/** Records a script closing the adopted popup. */
+static void on_popup_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *data)
+{
+    Probe *probe = data;
+    (void)view;
+    if (event->type == CA_WEBVIEW_EVENT_CLOSE_REQUESTED) probe->popup_closes++;
 }
 
 /** Cancels every navigation whose address contains "blocked". */
@@ -107,6 +125,15 @@ static void build(Ca_Div *div, void *data)
         });
     else
         probe->view = NULL;
+    if (ca_signal_get_bool(probe->show_popup)) {
+        probe->popup_view = ca_webview(&(Ca_WebViewDesc){
+            .id = "popup", .width = 100.0f, .height = 100.0f, .popup = probe->popup,
+            .on_event = on_popup_event, .user_data = probe,
+        });
+        probe->popup = NULL;
+    } else {
+        probe->popup_view = NULL;
+    }
     ca_div_end();
 }
 
@@ -152,6 +179,8 @@ static bool echoed(const Probe *p)      { return strncmp(p->last_message, "echo:
 static bool failed_load(const Probe *p) { return p->failed >= 1; }
 static bool nav_done(const Probe *p)    { return p->finished >= 1; }
 static bool new_window(const Probe *p)  { return p->new_windows >= 1; }
+static bool popup_closed(const Probe *p)   { return p->popup_closes >= 1; }
+static bool dialog_waiting(const Probe *p) { return p->pending_dialogs >= 1; }
 
 /** Run script and wait for its result. */
 static bool eval_sync(Ca_Instance *instance, Probe *probe, const char *script)
@@ -229,6 +258,62 @@ static bool test_page_lifecycle(Ca_Instance *instance, Probe *probe)
 
     CHECK(ca_webview_load_url(probe->view, "file:///nonexistent-causality-dir/missing.html"));
     CHECK(pump_until(instance, failed_load, probe));
+    return true;
+}
+
+/** A script-opened page stays linked to its opener, can be adopted, and can close itself. */
+static bool test_popup(Ca_Instance *instance, Ca_Window *window, Probe *probe)
+{
+    probe->finished = 0;
+    CHECK(ca_webview_load_html(probe->view, k_page, NULL));
+    CHECK(pump_until(instance, nav_done, probe));
+    probe->new_windows = 0;
+    CHECK(eval_sync(instance, probe, "window.child = window.open(''); child !== null"));
+    CHECK(probe->eval_ok && strcmp(probe->eval_json, "true") == 0);
+    CHECK(pump_until(instance, new_window, probe));
+    CHECK(probe->popup);
+
+    ca_signal_set_bool(probe->show_popup, true);
+    pump_frames(instance, 15);
+    CHECK(probe->popup_view);
+    CHECK(window->webview_count == 2u);
+    CHECK(eval_sync(instance, probe, "child.document.title = 'Child'; child.opener === window"));
+    CHECK(probe->eval_ok && strcmp(probe->eval_json, "true") == 0);
+
+    CHECK(eval_sync(instance, probe, "child.close(); 0"));
+    CHECK(pump_until(instance, popup_closed, probe));
+    ca_signal_set_bool(probe->show_popup, false);
+    pump_frames(instance, 10);
+    CHECK(window->webview_count == 1u);
+
+    probe->new_windows = 0;
+    CHECK(eval_sync(instance, probe, "window.open(''); 0"));
+    CHECK(pump_until(instance, new_window, probe));
+    ca_webview_popup_discard(probe->popup);
+    probe->popup = NULL;
+    pump_frames(instance, 10);
+    CHECK(window->webview_count == 1u);
+    return true;
+}
+
+/** A hidden page's dialog waits for visibility, and removing the page answers it. */
+static bool test_hidden_dialog(Ca_Instance *instance, Ca_Window *window, Probe *probe)
+{
+    probe->finished = 0;
+    CHECK(ca_webview_load_html(probe->view, k_page, NULL));
+    CHECK(pump_until(instance, nav_done, probe));
+    ca_signal_set_bool(probe->hidden, true);
+    pump_frames(instance, 10);
+    CHECK(ca_webview_eval(probe->view, "setTimeout(function(){alert('waiting')},0); 0",
+                          NULL, NULL));
+    CHECK(pump_until(instance, dialog_waiting, probe));
+    ca_signal_set_bool(probe->show, false);
+    pump_frames(instance, 10);
+    CHECK(window->webview_count == 0u);
+    ca_signal_set_bool(probe->hidden, false);
+    ca_signal_set_bool(probe->show, true);
+    pump_frames(instance, 10);
+    CHECK(window->webview_count == 1u);
     return true;
 }
 
@@ -344,7 +429,8 @@ int main(void)
     Probe probe = {0};
     probe.show   = ca_signal_bool(instance, true);
     probe.hidden = ca_signal_bool(instance, false);
-    if (!probe.show || !probe.hidden ||
+    probe.show_popup = ca_signal_bool(instance, false);
+    if (!probe.show || !probe.hidden || !probe.show_popup ||
         !ca_div_set_builder(ca_window_content_div(window), build, &probe)) {
         fputs("fixture setup failed\n", stderr);
         ca_instance_destroy(instance);
@@ -355,7 +441,10 @@ int main(void)
               test_geometry_and_visibility(instance, &probe) &&
               test_focus_and_zoom(instance, &probe) &&
               test_rebuild_and_removal(instance, window, &probe) &&
-              test_removal_inside_callback(instance, window, &probe);
+              test_removal_inside_callback(instance, window, &probe) &&
+              test_popup(instance, window, &probe) &&
+              test_hidden_dialog(instance, window, &probe);
+    ca_webview_popup_discard(probe.popup);
 
     ca_window_destroy(window);
     ca_instance_destroy(instance);

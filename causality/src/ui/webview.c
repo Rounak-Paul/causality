@@ -157,6 +157,18 @@ bool ca_webview_attach(Ca_WebView *view, Ca_Node *node, const Ca_WebViewDesc *de
         return false;
     }
 
+    if (desc->popup) {
+        Ca_WebViewNative *popup = (Ca_WebViewNative *)desc->popup;
+        if (!ca_webview_native_adopt(popup, window, view)) {
+            ca_webview_native_destroy(popup);
+            detach(view);
+            return false;
+        }
+        view->native = popup;
+        ++window->webview_count;
+        return true;
+    }
+
     view->native = ca_webview_native_create(window, view, desc);
     if (!view->native) {
         detach(view);
@@ -238,19 +250,26 @@ void ca_webview_sync_window(Ca_Window *window)
     }
 }
 
-void ca_webview_host_event(Ca_WebView *owner, Ca_WebViewEventType type,
-                           const Ca_WebViewState *state, const char *detail)
+void ca_webview_host_state(Ca_WebView *owner, const Ca_WebViewState *state)
 {
-    if (!owner || owner->release_pending) return;
-    if (state) {
-        replace_string(&owner->url, state->url);
-        replace_string(&owner->title, state->title);
-        owner->progress       = state->progress;
-        owner->loading        = state->loading;
-        owner->can_go_back    = state->can_go_back;
-        owner->can_go_forward = state->can_go_forward;
-    }
-    if (owner->on_event) {
+    if (!owner || !state || owner->release_pending) return;
+    replace_string(&owner->url, state->url);
+    replace_string(&owner->title, state->title);
+    owner->progress       = state->progress;
+    owner->loading        = state->loading;
+    owner->can_go_back    = state->can_go_back;
+    owner->can_go_forward = state->can_go_forward;
+}
+
+/** Record state and deliver one event. Returns false when no callback received it. */
+static bool dispatch_event(Ca_WebView *owner, Ca_WebViewEventType type,
+                           const Ca_WebViewState *state, const char *detail,
+                           Ca_WebViewPopup *popup)
+{
+    if (!owner || owner->release_pending) return false;
+    ca_webview_host_state(owner, state);
+    bool delivered = owner->on_event != NULL;
+    if (delivered) {
         Ca_WebViewEvent event = {
             .type           = type,
             .url            = text_or_empty(owner->url),
@@ -260,12 +279,33 @@ void ca_webview_host_event(Ca_WebView *owner, Ca_WebViewEventType type,
             .loading        = owner->loading,
             .can_go_back    = owner->can_go_back,
             .can_go_forward = owner->can_go_forward,
+            .popup          = popup,
         };
         dispatch_begin(owner);
         owner->on_event(owner, &event, owner->user_data);
         dispatch_end(owner);
     }
     ca_instance_wake();
+    return delivered;
+}
+
+void ca_webview_host_event(Ca_WebView *owner, Ca_WebViewEventType type,
+                           const Ca_WebViewState *state, const char *detail)
+{
+    dispatch_event(owner, type, state, detail, NULL);
+}
+
+void ca_webview_host_new_window(Ca_WebView *owner, const Ca_WebViewState *state, const char *url,
+                                Ca_WebViewNative *popup)
+{
+    if (!dispatch_event(owner, CA_WEBVIEW_EVENT_NEW_WINDOW, state, url,
+                        (Ca_WebViewPopup *)popup))
+        ca_webview_native_destroy(popup);
+}
+
+void ca_webview_popup_discard(Ca_WebViewPopup *popup)
+{
+    ca_webview_native_destroy((Ca_WebViewNative *)popup);
 }
 
 void ca_webview_host_key(Ca_WebView *owner, int key, int action)
