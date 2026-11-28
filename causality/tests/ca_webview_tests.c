@@ -132,7 +132,7 @@ static void build(Ca_Div *div, void *data)
     ca_div_begin(&(Ca_DivDesc){ .id = "wrap", .hidden = ca_signal_get_bool(probe->hidden) });
     if (ca_signal_get_bool(probe->show))
         probe->view = ca_webview(&(Ca_WebViewDesc){
-            .id = "web", .width = PAGE_WIDTH, .height = PAGE_HEIGHT, .html = k_page,
+            .id = "web", .style = "rounded", .width = PAGE_WIDTH, .height = PAGE_HEIGHT, .html = k_page,
             .isolated_script = k_isolated,
             .on_event = on_event, .on_navigate = on_navigate, .user_data = probe,
         });
@@ -389,6 +389,7 @@ static bool test_geometry_and_visibility(Ca_Instance *instance, Probe *probe)
     CHECK(fabsf(view->applied.w - node->w) < 0.01f && fabsf(view->applied.h - node->h) < 0.01f);
     CHECK(node->y > 0.0f);
     CHECK(fabsf(view->applied.clip_w - node->w) < 0.01f);
+    CHECK(fabsf(view->applied.corner_radius - 12.0f * view->window->ui_scale) < 0.01f);
 
     probe->view->window->debug_overlay = true;
     ca_instance_wake();
@@ -503,6 +504,14 @@ int main(void)
         return 1;
     }
 
+    Ca_Stylesheet *stylesheet = ca_css_parse(".rounded { border-radius: 12px; }");
+    if (!stylesheet) {
+        fputs("stylesheet setup failed\n", stderr);
+        ca_instance_destroy(instance);
+        return 1;
+    }
+    ca_instance_set_stylesheet(instance, stylesheet);
+
     Probe probe = {0};
     probe.show   = ca_signal_bool(instance, true);
     probe.hidden = ca_signal_bool(instance, false);
@@ -528,6 +537,7 @@ int main(void)
 
     ca_window_destroy(window);
     ca_instance_destroy(instance);
+    ca_css_destroy(stylesheet);
     if (!ok) return 1;
     puts("causality webview tests passed");
     return 0;

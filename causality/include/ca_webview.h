@@ -222,6 +222,10 @@ CA_API bool ca_webview_restore_state(Ca_WebView *view, const void *state, size_t
 /* Tell the page that the user activated one of its notifications. */
 CA_API void ca_webview_notification_clicked(Ca_WebView *view, uint64_t id);
 
+/* Reports whether floating Causality surfaces show through web views and take their
+ * pointer input (WKWebView on macOS). Elsewhere web views cover them. */
+CA_API bool ca_webview_supports_floating(void);
+
 /* Page zoom factor; clamped to [0.25, 5]. */
 CA_API void ca_webview_set_zoom(Ca_WebView *view, double factor);
 

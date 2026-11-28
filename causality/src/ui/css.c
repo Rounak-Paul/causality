@@ -876,6 +876,7 @@ static Ca_CssPropId lookup_property(const char *name)
         { "glow-color",                CA_CSS_PROP_GLOW_COLOR },
         { "z-index",                   CA_CSS_PROP_Z_INDEX },
         { "text-wrap",                 CA_CSS_PROP_TEXT_WRAP },
+        { "text-overflow",             CA_CSS_PROP_TEXT_OVERFLOW },
         { "aspect-ratio",              CA_CSS_PROP_ASPECT_RATIO },
         { "box-sizing",                CA_CSS_PROP_BOX_SIZING },
         { "cursor",                    CA_CSS_PROP_CURSOR },
@@ -1069,6 +1070,11 @@ static bool lookup_keyword(const char *name, Ca_CssPropId prop, int *out)
         { "auto", CA_CSS_POINTER_EVENTS_AUTO },
         { "none", CA_CSS_POINTER_EVENTS_NONE },
     };
+    /* text-overflow */
+    static Ca_KwEntry textoverflow_kw[] = {
+        { "clip",     0 },
+        { "ellipsis", 1 },
+    };
     /* user-select */
     static Ca_KwEntry usersel_kw[] = {
         { "auto", CA_CSS_USER_SELECT_AUTO },
@@ -1144,6 +1150,8 @@ static bool lookup_keyword(const char *name, Ca_CssPropId prop, int *out)
             tbl = scrollbeh_kw; count = 2; break;
         case CA_CSS_PROP_TEXT_WRAP:
             tbl = wrap_kw; count = 2; break;
+        case CA_CSS_PROP_TEXT_OVERFLOW:
+            tbl = textoverflow_kw; count = 2; break;
         default: return false;
     }
 

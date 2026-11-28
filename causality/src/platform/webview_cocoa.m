@@ -29,6 +29,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
  */
 @interface CaWebViewClip : NSView
 @property (nonatomic, copy) NSArray<NSValue *> *holes;
+@property (nonatomic, copy) NSArray<NSValue *> *scrollHoles;
 - (void)cutHoles:(const Ca_WebViewFrame *)frame;
 @end
 
@@ -51,6 +52,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
 - (void)cutHoles:(const Ca_WebViewFrame *)frame
 {
     NSMutableArray<NSValue *> *holes = [NSMutableArray array];
+    NSMutableArray<NSValue *> *scrollHoles = [NSMutableArray array];
     CALayer *mask = nil;
     BOOL flipped = self.layer.contentsAreFlipped;
     CGRect bounds = CGRectMake(0, 0, frame->clip_w, frame->clip_h);
@@ -59,6 +61,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
         NSRect hole = NSMakeRect(occlusion->x - frame->clip_x, occlusion->y - frame->clip_y,
                                  occlusion->w, occlusion->h);
         [holes addObject:[NSValue valueWithRect:hole]];
+        if (occlusion->scroll_through) [scrollHoles addObject:[NSValue valueWithRect:hole]];
         CGRect cut = NSRectToCGRect(hole);
         if (!flipped) cut.origin.y = bounds.size.height - CGRectGetMaxY(cut);
         CGFloat radius = fmin(occlusion->corner_radius,
@@ -76,6 +79,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
         mask = layer;
     }
     self.holes = holes;
+    self.scrollHoles = scrollHoles;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.layer.mask = mask;
@@ -186,6 +190,20 @@ static const unsigned short kHostKeyCodeF9 = 101;
     return YES;
 }
 
+/** Scrolling over a floating surface that lets the wheel through scrolls the page beneath. */
+- (BOOL)forwardScroll:(NSEvent *)event
+{
+    if (self.clip.hidden) return NO;
+    NSPoint point = [self.clip convertPoint:event.locationInWindow fromView:nil];
+    for (NSValue *hole in self.clip.scrollHoles) {
+        if (NSPointInRect(point, hole.rectValue)) {
+            [self.page scrollWheel:event];
+            return YES;
+        }
+    }
+    return NO;
+}
+
 - (CaWebKitHost *)makePopupHost:(WKWebViewConfiguration *)configuration
 {
     CaWebViewHost *popup = [CaWebViewHost new];
@@ -242,13 +260,16 @@ static BOOL event_hits_page(NSEvent *event, NSView *content)
 {
     __weak CaWebViewHost *weakSelf = self;
     NSEventMask mask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskMouseMoved |
-                       NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown;
+                       NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+                       NSEventMaskScrollWheel;
     self.window.acceptsMouseMovedEvents = YES;
     self.eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
                                                               handler:^NSEvent *(NSEvent *event) {
         CaWebViewHost *host = weakSelf;
         NSView *content = host.window.contentView;
         if (!content || event.window != host.window) return event;
+        if (event.type == NSEventTypeScrollWheel)
+            return [host forwardScroll:event] ? nil : event;
         if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp) {
             [host routePointer:event content:content];
             return event;
@@ -422,6 +443,11 @@ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL 
 }
 
 @end
+
+bool ca_webview_native_supports_floating(void)
+{
+    return true;
+}
 
 bool ca_webview_native_supported(void)
 {

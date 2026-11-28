@@ -105,6 +105,7 @@ typedef struct {
     int      visibility;
     int      cursor;
     int      pointer_events;
+    int      text_overflow;
     int      user_select;
     int      scroll_behavior;
     int      box_sizing;

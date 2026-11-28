@@ -135,6 +135,11 @@ completionHandler:(void (^)(NSString *))handler
 
 @end
 
+bool ca_webview_native_supports_floating(void)
+{
+    return false;
+}
+
 bool ca_webview_native_supported(void)
 {
     return true;

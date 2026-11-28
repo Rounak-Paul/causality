@@ -357,6 +357,9 @@ typedef struct {
     uint32_t     text_decoration_color; /* RRGGBBAA; 0 = text colour */
     uint8_t      text_transform;  /* text-transform keyword */
     uint8_t      white_space;     /* white-space keyword */
+    bool         text_ellipsis;   /* text-overflow: ellipsis */
+    bool         floating;        /* background floats above native content */
+    bool         scroll_through;  /* wheel over a floating background reaches the page */
     uint8_t      overflow_x;     /* 0=visible, 1=hidden, 2=scroll, 3=auto */
     uint8_t      overflow_y;
     float        scrollbar_width;
@@ -608,6 +611,7 @@ typedef struct {
     /* Background of a surface floating over content, such as a tooltip or menu.
        Native web views are cut away beneath it. */
     bool        floating;
+    bool        scroll_through;
     /* Starts a new type-batched range within its paint band, so everything
        earlier in paint order (including glyphs) is recorded before it while
        later commands still paint over it. */

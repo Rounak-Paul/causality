@@ -1167,6 +1167,11 @@ void ca_webview_native_notification_clicked(Ca_WebViewNative *native, uint64_t i
     (void)id;
 }
 
+bool ca_webview_native_supports_floating(void)
+{
+    return false;
+}
+
 void ca_webview_native_forget_permissions(void)
 {
 }

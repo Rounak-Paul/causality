@@ -907,6 +907,10 @@ void ca_style_apply_one_declaration(Ca_ResolvedStyle *out, Ca_CssPropId prop,
             break;
         case CA_CSS_PROP_Z_INDEX:
             out->z_index = (int)val->number; break;
+        case CA_CSS_PROP_TEXT_OVERFLOW:
+            if (val->type == CA_CSS_VAL_KEYWORD) out->text_overflow = val->keyword;
+            break;
+
         case CA_CSS_PROP_TEXT_WRAP:
             if (val->type == CA_CSS_VAL_KEYWORD)
                 out->text_wrap = (val->keyword == CA_CSS_WRAP_WRAP) ? 1 : 0;
@@ -1469,6 +1473,7 @@ void ca_style_apply_to_node(const Ca_ResolvedStyle *style,
     /* Interaction */
     if (STYLE_SET(CA_CSS_PROP_CURSOR))         nd->cursor         = (uint8_t)style->cursor;
     if (STYLE_SET(CA_CSS_PROP_POINTER_EVENTS)) nd->pointer_events = (uint8_t)style->pointer_events;
+    if (STYLE_SET(CA_CSS_PROP_TEXT_OVERFLOW)) nd->text_ellipsis = style->text_overflow != 0;
     if (STYLE_SET(CA_CSS_PROP_USER_SELECT))    nd->user_select    = (uint8_t)style->user_select;
 
     /* Border — uniform */

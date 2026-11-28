@@ -93,10 +93,15 @@ static void add_occlusions(const Ca_Window *window, Ca_WebViewFrame *frame)
             cmd->x >= frame->clip_x + frame->clip_w || cmd->x + cmd->w <= frame->clip_x ||
             cmd->y >= frame->clip_y + frame->clip_h || cmd->y + cmd->h <= frame->clip_y)
             continue;
-        frame->occlusions[frame->occlusion_count++] = (Ca_WebViewRect){
-            .x = cmd->x, .y = cmd->y, .w = cmd->w, .h = cmd->h,
-            .corner_radius = cmd->corner_radius,
-        };
+        Ca_WebViewRect *occlusion = &frame->occlusions[frame->occlusion_count++];
+        /* Padding is compared when frames are, so every byte is initialized. */
+        memset(occlusion, 0, sizeof(*occlusion));
+        occlusion->x = cmd->x;
+        occlusion->y = cmd->y;
+        occlusion->w = cmd->w;
+        occlusion->h = cmd->h;
+        occlusion->corner_radius = cmd->corner_radius;
+        occlusion->scroll_through = cmd->scroll_through;
     }
 }
 
@@ -554,6 +559,11 @@ bool ca_webview_restore_state(Ca_WebView *view, const void *state, size_t size)
 void ca_webview_notification_clicked(Ca_WebView *view, uint64_t id)
 {
     if (view && view->native) ca_webview_native_notification_clicked(view->native, id);
+}
+
+bool ca_webview_supports_floating(void)
+{
+    return ca_webview_native_supports_floating();
 }
 
 void ca_webview_set_zoom(Ca_WebView *view, double factor)

@@ -526,6 +526,8 @@ static void paint_node_content(Ca_Window *win, Ca_Font *font, Ca_Node *node, Cli
 
         cmd->z_index = node->desc.z_index;
         cmd->in_use  = true;
+        cmd->floating = node->desc.floating;
+        cmd->scroll_through = node->desc.scroll_through;
         set_clip(cmd, clip);
     }
 
@@ -1923,9 +1925,23 @@ static void paint_text(Ca_Window *win, Ca_Font *font,
 
     ClipRect node_clip = text_clip_for_node(node);
 
+    /* Text that overflows an ellipsis node stops early enough to end in one. */
+    float room = node->w - node->desc.padding_left - node->desc.padding_right;
+    bool elide = node->desc.text_ellipsis && text_w > room + 0.5f;
+    float used = 0.0f;
+    float limit = elide ? room - glyph_adv(tier, 0x2026u, cs, desired_size) : 0.0f;
+    bool ended = false;
+
     const char *p = text;
-    while (*p) {
+    while (*p && !ended) {
         uint32_t cp = ca_utf8_decode(&p);
+        if (elide) {
+            used += glyph_adv(tier, cp, cs, desired_size);
+            if (used > limit) {
+                cp = 0x2026u;
+                ended = true;
+            }
+        }
         Ca_FontTier *glyph_tier = tier;
         Ca_Glyph *pc = ca_font_glyph_from_tier(tier, cp, &glyph_tier);
         if (!pc) continue;

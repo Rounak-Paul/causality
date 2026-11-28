@@ -882,6 +882,8 @@ static Ca_NodeDesc div_to_nd(const Ca_DivDesc *d)
     nd.no_hover       = d->no_hover;
     nd.overflow_x     = d->clip_content ? 1u : 0u;
     nd.overflow_y     = d->clip_content ? 1u : 0u;
+    nd.floating       = d->floating;
+    nd.scroll_through = d->floating && d->scroll_through;
     nd.rotation       = d->rotation;
     nd.scale_bias_x   = d->scale_bias_x;
     nd.scale_bias_y   = d->scale_bias_y;
@@ -4310,8 +4312,7 @@ Ca_WebView *ca_webview(const Ca_WebViewDesc *desc)
         Ca_WebView *view = node->widget;
         ca_webview_popup_discard(desc->popup);
         node->desc.hidden = false;
-        if (id) snprintf(node->id, CA_NODE_ID_MAX, "%s", id);
-        if (desc->style) snprintf(node->classes, CA_NODE_CLASS_MAX, "%s", desc->style);
+        apply_css(node, &node->desc, CA_ELEM_DIV, desc->style, id, NULL, NULL);
         ca_webview_set_callbacks(view, desc->on_event, desc->on_navigate, desc->user_data);
         return view;
     }
@@ -4323,6 +4324,7 @@ Ca_WebView *ca_webview(const Ca_WebViewDesc *desc)
         return NULL;
     }
     memset(view, 0, sizeof(*view));
+    apply_css(node, &node->desc, CA_ELEM_DIV, desc->style, id, NULL, NULL);
     if (!ca_webview_attach(view, node, desc)) {
         ca_pool_release(&win->webview_pool, view);
         ca_node_remove(node);
@@ -4331,8 +4333,6 @@ Ca_WebView *ca_webview(const Ca_WebViewDesc *desc)
 
     node->widget_type = CA_WIDGET_WEBVIEW;
     node->widget      = view;
-    if (id)          snprintf(node->id, CA_NODE_ID_MAX, "%s", id);
-    if (desc->style) snprintf(node->classes, CA_NODE_CLASS_MAX, "%s", desc->style);
     return view;
 }
 
@@ -5892,6 +5892,19 @@ void ca_widget_input_pass(Ca_Window *win)
         } /* end !click_consumed */
 
         /* Context menu — right-click detection is below */
+    }
+
+    /* Escape dismisses an open context menu before anything else sees it. */
+    for (uint32_t k = 0; k < win->key_count; ++k) {
+        if (win->key_buf[k] != CA_KEY_ESCAPE) continue;
+        for (uint32_t i = 0; i < ca_pool_slot_count(&win->ctxmenu_pool); ++i) {
+            Ca_CtxMenu *cm = CA_POOL_AT(win->ctxmenu_pool, Ca_CtxMenu, i);
+            if (!cm->in_use || !cm->open) continue;
+            cm->open = false;
+            cm->hover_index = -1;
+            if (cm->node) cm->node->dirty |= CA_DIRTY_CONTENT;
+            win->key_consumed[CA_KEY_ESCAPE] = true;
+        }
     }
 
     /* Right-button gestures distinguish release context menus from thresholded drags. */

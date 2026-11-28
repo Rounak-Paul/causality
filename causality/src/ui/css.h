@@ -173,6 +173,7 @@ typedef enum {
     CA_CSS_PROP_Z_INDEX,
     /* Text wrapping */
     CA_CSS_PROP_TEXT_WRAP,
+    CA_CSS_PROP_TEXT_OVERFLOW,
     /* Layout */
     CA_CSS_PROP_ASPECT_RATIO,
     CA_CSS_PROP_BOX_SIZING,

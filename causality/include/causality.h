@@ -954,6 +954,10 @@ typedef struct Ca_DivDesc {
     bool     no_hover;             /* invisible to hover hit-testing; children
                                       still participate normally               */
     bool     clip_content;         /* clip descendants to the content box       */
+    bool     floating;             /* a panel above other content: native web views
+                                      are cut away beneath its background (macOS) */
+    bool     scroll_through;       /* with floating: the wheel over the panel scrolls
+                                      the web page beneath it */
     /* 2D transform — visual only, applied about the pivot at paint time.
        Layout is unaffected (the node keeps its axis-aligned box for sizing),
        transforms compose down the subtree, and hit-testing is inverted to

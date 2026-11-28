@@ -21,6 +21,7 @@ enum { CA_WEBVIEW_OCCLUSION_MAX = 8 };
 typedef struct Ca_WebViewRect {
     float x, y, w, h;
     float corner_radius;
+    bool  scroll_through;                 /* wheel input over it belongs to the page */
 } Ca_WebViewRect;
 
 /** Where a native view sits, in logical window points, top-left origin. */
@@ -104,6 +105,9 @@ bool ca_webview_native_restore_state(Ca_WebViewNative *native, const void *state
 
 /** Deliver a notification activation to the page that raised it. */
 void ca_webview_native_notification_clicked(Ca_WebViewNative *native, uint64_t id);
+
+/** Reports whether this backend honors Ca_WebViewFrame occlusions. */
+bool ca_webview_native_supports_floating(void);
 
 /** Run script; on completion the backend calls ca_webview_host_eval_done unless destroyed first. */
 bool ca_webview_native_eval(Ca_WebViewNative *native, const char *script,

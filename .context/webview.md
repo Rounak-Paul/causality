@@ -23,11 +23,14 @@ Platform-native web engine hosted as a child view over a layout node, like Tauri
 - Notifications: injected `Notification` in all secure frames, reply handler `causalityNotify`, grants in user defaults; `NOTIFICATION` event and `ca_webview_notification_clicked`. No service worker push.
 - History: `ca_webview_save_state`/`restore_state` wrap `interactionState` (macOS 12+).
 - `swapchain.c` bounds fence/acquire waits to 250 ms and retries the frame.
+- `Ca_DivDesc.scroll_through` forwards the wheel over a floating panel to the page; `ca_webview_supports_floating` is true only on macOS. Pages always use their full rectangle (no content inset: it made pages end short).
+- `Ca_DivDesc.floating` marks app panels as occlusions, like tooltips and menus.
 - Links WebKit cannot load → cancelled, `EXTERNAL_URL` when user-activated. Attachments, unshowable types and `download` links save to ~/Downloads with quarantine (`CaWebViewDownload`, outlives its view) → `DOWNLOAD_*` events (WKWebView only).
 
 - Host keys: a local NSEvent monitor forwards F9 (debug overlay) from a focused web view to the GLFW content view, otherwise WebKit swallows it. While `window->debug_overlay` is on, web views are hidden (the overlay is Vulkan-drawn beneath them) and focus returns to the content view. `ca_window_input_key` wakes the idle loop on F9.
 
 ## Limits
+- `ca_webview` resolves CSS for its node; `border-radius` rounds the native clip while the page is not partially clipped.
 - Native overlay: above Causality paint within its rect. Draw commands marked `floating` (tooltip, context menu, select and menubar popups) become `Ca_WebViewFrame.occlusions`; macOS masks and hit-test-excludes those holes, other backends ignore them. Modals hide non-contained web views.
 - Pointer (macOS): GLFW only hears movement as first responder, so `routePointer` forwards moves/presses over non-page content and returns focus on press, including content layered over a page rect.
 - Pointer input inside the rect reaches Causality only over occlusions and, on macOS, content layered over the page.
