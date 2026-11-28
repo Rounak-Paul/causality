@@ -549,6 +549,77 @@ static bool test_input_selection_replacement(void)
     return true;
 }
 
+/* Counts text changes an input reports. */
+static void count_change(Ca_TextInput *input, void *data)
+{
+    (void)input;
+    ++*(int *)data;
+}
+
+/** Feeds one key press with modifiers to the focused input. */
+static void press_key(Ca_Window *window, int key, int mods)
+{
+    window->key_buf = &key;
+    window->key_mods_buf = &mods;
+    window->key_count = 1;
+    ca_widget_input_pass(window);
+    window->key_count = 0;
+    window->key_buf = window->key_mods_buf = NULL;
+}
+
+/** Caret movement, UTF-8 selection, undo, redo and completion keep text consistent. */
+static bool test_input_editing(void)
+{
+    Ca_Instance instance = {0};
+    Ca_Window window = {0};
+    window.instance = &instance;
+    window.ui_scale = 1.0f;
+    CHECK(ca_node_system_init(&window));
+    CHECK(ca_node_root(&window));
+    int changes = 0;
+    ca_widget_ctx_enter(&window);
+    ca_reconcile_begin((Ca_Div *)window.root);
+    Ca_TextInput *input = ca_input(&(Ca_InputDesc){
+        .text = "one tw\xC3\xB6", .on_change = count_change, .change_data = &changes });
+    ca_div_end();
+    ca_widget_ctx_leave();
+    ca_input_focus(input);
+
+    press_key(&window, CA_KEY_RIGHT, 0);
+    int begin = 0, end = 0;
+    CHECK(!ca_input_selection(input, &begin, &end) && begin == 8);
+    press_key(&window, CA_KEY_LEFT, CA_MOD_SHIFT);
+    CHECK(ca_input_selection(input, &begin, &end) && begin == 6 && end == 8);
+    press_key(&window, CA_KEY_BACKSPACE, 0);
+    CHECK(strcmp(ca_input_text(input), "one tw") == 0 && changes == 1);
+    ca_input_command(input, CA_INPUT_COMMAND_UNDO);
+    CHECK(strcmp(ca_input_text(input), "one tw\xC3\xB6") == 0 && changes == 2);
+    ca_input_command(input, CA_INPUT_COMMAND_REDO);
+    CHECK(strcmp(ca_input_text(input), "one tw") == 0);
+    ca_input_command(input, CA_INPUT_COMMAND_REDO);
+    CHECK(strcmp(ca_input_text(input), "one tw") == 0 && changes == 3);
+
+    press_key(&window, CA_KEY_HOME, 0);
+    press_key(&window, CA_KEY_DELETE, 0);
+    CHECK(strcmp(ca_input_text(input), "ne tw") == 0);
+
+    ca_input_set_selection(input, 5, 5);
+    CHECK(!ca_input_complete(input, "other"));
+    CHECK(ca_input_complete(input, "NE TWelve"));
+    CHECK(strcmp(ca_input_text(input), "ne twelve") == 0);
+    CHECK(ca_input_selection(input, &begin, &end) && begin == 5 && end == 9);
+    CHECK(!ca_input_complete(input, "ne twelve and more"));
+    ca_input_set_selection(input, -5, 500);
+    CHECK(ca_input_selection(input, &begin, &end) && begin == 0 && end == 9);
+
+    ca_set_text(input, "replaced");
+    ca_input_command(input, CA_INPUT_COMMAND_UNDO);
+    CHECK(strcmp(ca_input_text(input), "replaced") == 0);
+    ca_node_system_shutdown(&window);
+    ca_widget_ctx_release_instance(&instance);
+    return true;
+}
+
 /** Emits one retained child from an independently owned builder. */
 static void nested_content_builder(Ca_Div *div, void *user_data)
 {
@@ -894,6 +965,7 @@ int main(void)
     if (!test_builder_inside_reconciled_container()) return 1;
     if (!test_batched_drag_press_location()) return 1;
     if (!test_input_selection_replacement()) return 1;
+    if (!test_input_editing()) return 1;
     if (!test_reconciled_input_text()) return 1;
     if (!test_focused_button_capture()) return 1;
     if (!test_splitter_pointer_capture()) return 1;

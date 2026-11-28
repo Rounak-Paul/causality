@@ -43,7 +43,9 @@ static bool frame_changed(const Ca_WebViewFrame *a, const Ca_WebViewFrame *b)
     const float *fb = &b->x;
     for (int i = 0; i < 9; ++i)
         if (fabsf(fa[i] - fb[i]) > CA_WEBVIEW_FRAME_EPSILON) return true;
-    return a->visible != b->visible;
+    return a->visible != b->visible || a->occlusion_count != b->occlusion_count ||
+           memcmp(a->occlusions, b->occlusions,
+                  a->occlusion_count * sizeof(a->occlusions[0])) != 0;
 }
 
 /** Reports whether node lies inside root's subtree. */
@@ -81,6 +83,23 @@ static void intersect_clip(Ca_WebViewFrame *frame, float x, float y, float w, fl
     frame->clip_h = fmaxf(0.0f, bottom - top);
 }
 
+/** Collect the painted floating surfaces that overlap the frame's visible part. */
+static void add_occlusions(const Ca_Window *window, Ca_WebViewFrame *frame)
+{
+    for (uint32_t i = 0; i < window->draw_cmd_count &&
+                         frame->occlusion_count < CA_WEBVIEW_OCCLUSION_MAX; ++i) {
+        const Ca_DrawCmd *cmd = &window->draw_cmds[i];
+        if (!cmd->in_use || !cmd->floating ||
+            cmd->x >= frame->clip_x + frame->clip_w || cmd->x + cmd->w <= frame->clip_x ||
+            cmd->y >= frame->clip_y + frame->clip_h || cmd->y + cmd->h <= frame->clip_y)
+            continue;
+        frame->occlusions[frame->occlusion_count++] = (Ca_WebViewRect){
+            .x = cmd->x, .y = cmd->y, .w = cmd->w, .h = cmd->h,
+            .corner_radius = cmd->corner_radius,
+        };
+    }
+}
+
 /** Resolve a view's page rectangle, visible clip and visibility from its node chain. */
 static Ca_WebViewFrame resolve_frame(const Ca_WebView *view)
 {
@@ -107,6 +126,7 @@ static Ca_WebViewFrame resolve_frame(const Ca_WebView *view)
         frame.clip_h < CA_WEBVIEW_MIN_VISIBLE_EXTENT ||
         blocked_by_modal(node->window, node) || node->window->debug_overlay)
         frame.visible = false;
+    if (frame.visible) add_occlusions(node->window, &frame);
     return frame;
 }
 
@@ -138,6 +158,7 @@ static void release_widget_focus(Ca_Window *window)
     Ca_Node *previous = window->focused_node;
     if (!previous) return;
     window->focused_node = NULL;
+    previous->dirty |= CA_DIRTY_CONTENT;
     for (Ca_Node *node = previous; node; node = node->parent)
         ca_widget_reapply_css(node);
 }

@@ -108,6 +108,7 @@ void ca_window_input_unfocus(Ca_Window *window)
     if (!window || !window->in_use) return;
     memset(window->mouse_buttons, 0, sizeof(window->mouse_buttons));
     window->prev_mouse_right = false;
+    if (window->focused_node) window->focused_node->dirty |= CA_DIRTY_CONTENT;
     window->focused_node = NULL;
     memset(window->key_consumed, 0, sizeof(window->key_consumed));
     ca_instance_wake();

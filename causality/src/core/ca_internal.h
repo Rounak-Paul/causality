@@ -605,6 +605,9 @@ typedef struct {
     float       u0, v0, u1, v1;
     bool        in_use;
     bool        overlay;
+    /* Background of a surface floating over content, such as a tooltip or menu.
+       Native web views are cut away beneath it. */
+    bool        floating;
     /* Starts a new type-batched range within its paint band, so everything
        earlier in paint order (including glyphs) is recorded before it while
        later commands still paint over it. */
@@ -937,6 +940,8 @@ struct Ca_Button {
     bool        in_use;
 };
 
+typedef struct Ca_InputHistory Ca_InputHistory;
+
 struct Ca_TextInput {
     Ca_Node    *node;
     char        text[CA_INPUT_TEXT_MAX];
@@ -952,6 +957,9 @@ struct Ca_TextInput {
     Ca_InputMode input_mode;
     bool        password_visible;
     float       drag_speed;
+    float       scroll;       /* horizontal offset of a focused single-line input */
+    bool        select_on_focus, select_on_release;
+    Ca_InputHistory *history; /* allocated by the first edit */
     bool        in_use;
 };
 
@@ -1473,6 +1481,14 @@ struct Ca_Window {
 
     /* Keyboard / focus state */
     Ca_Node      *focused_node;           /* NULL = nothing focused */
+    /* Text caret blink, pointer multi-click tracking and I-beam state */
+    Ca_Node      *caret_node;
+    double        caret_epoch;
+    bool          caret_visible;
+    bool          hover_text;
+    double        click_time;
+    float         click_x, click_y;
+    int           click_count;
     bool          app_keyboard;           /* app owns keyboard; only text inputs take native focus */
     Ca_DynArray   char_storage;
     uint32_t     *char_buf;               /* Unicode codepoints this frame */

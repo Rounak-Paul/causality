@@ -29,6 +29,7 @@
 #include "../../include/ca_reactive.h"
 #include "viewport.h"
 #include "webview.h"
+#include "text_input.h"
 #include "../platform/window.h"
 
 #include <assert.h>
@@ -1344,6 +1345,7 @@ Ca_TextInput *ca_input(const Ca_InputDesc *desc)
     inp->input_mode = desc->input_mode;
     inp->multiline = desc->multiline && desc->input_mode == CA_INPUT_TEXT;
     inp->max_length = desc->max_length && desc->max_length < CA_INPUT_TEXT_MAX ? desc->max_length : CA_INPUT_TEXT_MAX - 1;
+    inp->select_on_focus = desc->select_on_focus;
     inp->drag_speed = desc->drag_speed > 0.0f
         ? desc->drag_speed
         : (desc->input_mode == CA_INPUT_FLOAT ? 0.1f : 1.0f);
@@ -1356,10 +1358,8 @@ Ca_TextInput *ca_input(const Ca_InputDesc *desc)
         inp->placeholder[0] = '\0';
 
     /* Preserve editing positions on redraw; replacement text resets them. */
-    if (!reused || text_changed) {
-        inp->cursor    = (int)strlen(inp->text);
-        inp->sel_start = -1;
-    }
+    if (!reused || text_changed)
+        ca_text_input_replaced(inp);
 
     if (desc->on_change) {
         inp->on_change   = desc->on_change;
@@ -1718,8 +1718,7 @@ void ca__set_text(void *widget, const char *text)
         Ca_TextInput *inp = (Ca_TextInput *)widget;
         if (strcmp(inp->text, text) == 0) return;
         snprintf(inp->text, CA_INPUT_TEXT_MAX, "%s", text);
-        inp->cursor = (int)strlen(inp->text);
-        inp->sel_start = -1;
+        ca_text_input_replaced(inp);
         n->dirty |= CA_DIRTY_CONTENT | CA_DIRTY_LAYOUT;
         if (n->parent)
             n->parent->dirty |= CA_DIRTY_CONTENT | CA_DIRTY_LAYOUT;
@@ -3895,6 +3894,20 @@ void ca_context_menu(const Ca_CtxMenuDesc *desc)
     cm->open_data = desc->open_data;
 }
 
+void ca_context_menu_clamp(const Ca_Window *win, float width, float height,
+                           float *x, float *y)
+{
+    int window_width = 0, window_height = 0;
+    ca_platform_window_size(win, &window_width, &window_height);
+    if (window_width > 0 && *x + width > (float)window_width)
+        *x = (float)window_width - width;
+    /* Near the bottom edge the menu opens upward, so it does not cover the pointer. */
+    if (window_height > 0 && *y + height > (float)window_height)
+        *y = *y >= height ? *y - height : (float)window_height - height;
+    if (*x < 0.0f) *x = 0.0f;
+    if (*y < 0.0f) *y = 0.0f;
+}
+
 static void update_context_menu_hover(Ca_Window *win, float mx, float my,
                                       float ui_s)
 {
@@ -3922,16 +3935,7 @@ static void update_context_menu_hover(Ca_Window *win, float mx, float my,
 
         float x = cm->open_x;
         float y = cm->open_y;
-        if (win->sc.extent.width > 0 &&
-            x + menu_w > (float)win->sc.extent.width) {
-            x = (float)win->sc.extent.width - menu_w;
-        }
-        if (win->sc.extent.height > 0 &&
-            y + menu_h > (float)win->sc.extent.height) {
-            y = (float)win->sc.extent.height - menu_h;
-        }
-        if (x < 0.0f) x = 0.0f;
-        if (y < 0.0f) y = 0.0f;
+        ca_context_menu_clamp(win, menu_w, menu_h, &x, &y);
 
         int hover_index = -1;
         if (mx >= x && mx <= x + menu_w && my >= y && my <= y + menu_h) {
@@ -4717,45 +4721,6 @@ static bool collect_focusable(Ca_Node *node, Ca_DynArray *out, Ca_Window *win)
     return true;
 }
 
-/* Encode a Unicode codepoint as UTF-8, return bytes written (1-4) */
-static int utf8_encode(uint32_t cp, char *buf)
-{
-    if (cp < 0x80) {
-        buf[0] = (char)cp;
-        return 1;
-    } else if (cp < 0x800) {
-        buf[0] = (char)(0xC0 | (cp >> 6));
-        buf[1] = (char)(0x80 | (cp & 0x3F));
-        return 2;
-    } else if (cp < 0x10000) {
-        buf[0] = (char)(0xE0 | (cp >> 12));
-        buf[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-        buf[2] = (char)(0x80 | (cp & 0x3F));
-        return 3;
-    } else {
-        buf[0] = (char)(0xF0 | (cp >> 18));
-        buf[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
-        buf[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
-        buf[3] = (char)(0x80 | (cp & 0x3F));
-        return 4;
-    }
-}
-
-/** Returns whether a typed codepoint is valid at the numeric input cursor. */
-static bool numeric_input_accepts(const Ca_TextInput *input, uint32_t cp)
-{
-    if (!input || input->input_mode == CA_INPUT_TEXT ||
-        input->input_mode == CA_INPUT_PASSWORD) return true;
-    if (cp >= '0' && cp <= '9') return true;
-    if (input->input_mode == CA_INPUT_UINT) return false;
-
-    if ((cp == '-' || cp == '+') && input->cursor == 0)
-        return input->text[0] != '-' && input->text[0] != '+';
-
-    return input->input_mode == CA_INPUT_FLOAT && cp == '.' &&
-           strchr(input->text, '.') == NULL;
-}
-
 /** Writes a dragged numeric value using the input mode's canonical format. */
 static void numeric_input_set_drag_value(Ca_TextInput *input, double value)
 {
@@ -4779,266 +4744,10 @@ static void numeric_input_set_drag_value(Ca_TextInput *input, double value)
 
     if (strcmp(input->text, text) == 0) return;
     snprintf(input->text, sizeof(input->text), "%s", text);
-    input->cursor = (int)strlen(input->text);
-    input->sel_start = -1;
+    ca_text_input_replaced(input);
     input->node->dirty |= CA_DIRTY_CONTENT;
     if (input->on_change)
         input->on_change(input, input->change_data);
-}
-
-/** Removes the selected byte range and collapses the cursor to its beginning. */
-static bool input_delete_selection(Ca_TextInput *input)
-{
-    if (input->sel_start < 0 || input->sel_start == input->cursor) return false;
-    int begin = input->sel_start < input->cursor ? input->sel_start : input->cursor;
-    int end = input->sel_start > input->cursor ? input->sel_start : input->cursor;
-    memmove(input->text + begin, input->text + end, strlen(input->text + end) + 1);
-    input->cursor = begin;
-    input->sel_start = -1;
-    return true;
-}
-
-/* Return the end of one visual row, wrapping at a space or a UTF-8 boundary. */
-int ca_input_line_end(const Ca_TextInput *input, int start)
-{
-    const char *text = input->text;
-    Ca_Node *node = input->node;
-    float available = fmaxf(1.0f, node->w - node->desc.padding_left - node->desc.padding_right);
-    float width = 0;
-    int pos = start, space = -1;
-    while (text[pos] && text[pos] != '\n') {
-        int next = pos + 1;
-        while (text[next] && ((unsigned char)text[next] & 0xc0) == 0x80) ++next;
-        char glyph[5] = {0};
-        memcpy(glyph, text + pos, (size_t)(next - pos));
-        float advance = ca_measure_text_px(node->window, glyph, node->desc.font_size);
-        if (width + advance > available && pos > start) return space > start ? space : pos;
-        width += advance; pos = next;
-        if (text[pos - 1] == ' ') space = pos;
-    }
-    return pos;
-}
-
-/* Return the logical line box height for input, including UI scale. */
-float ca_input_line_height(const Ca_TextInput *input)
-{
-    Ca_Window *win = input->node->window;
-    float scale = win->ui_scale > 0 ? win->ui_scale : 1;
-    float size = input->node->desc.font_size > 0 ? input->node->desc.font_size : (win->instance->font ? win->instance->font->default_size : 14.0f);
-    return size * scale * 1.6f;
-}
-
-/* Map a pointer position to the closest UTF-8 caret position in a wrapped input. */
-int ca_input_hit(const Ca_TextInput *input, float x, float y)
-{
-    Ca_Node *node = input->node;
-    int row = input->first_line + (int)floorf((y - node->y - node->desc.padding_top) / ca_input_line_height(input));
-    if (row < 0) row = 0;
-    int start = 0, end = 0;
-    for (int i = 0; i <= row; ++i) {
-        end = ca_input_line_end(input, start);
-        if (i == row || !input->text[end]) break;
-        start = end + (input->text[end] == '\n');
-    }
-    float target = x - node->x - node->desc.padding_left, width = 0;
-    int pos = start;
-    while (pos < end) {
-        int next = pos + 1;
-        while (next < end && ((unsigned char)input->text[next] & 0xc0) == 0x80) ++next;
-        char glyph[5] = {0}; memcpy(glyph, input->text + pos, (size_t)(next - pos));
-        float advance = ca_measure_text_px(node->window, glyph, node->desc.font_size);
-        if (target < width + advance * 0.5f) break;
-        width += advance; pos = next;
-    }
-    return pos;
-}
-
-/* Insert bounded UTF-8 text at the selection; reject overflow without destroying selected text. */
-static bool input_insert(Ca_TextInput *input, const char *text)
-{
-    char normalized[CA_INPUT_TEXT_MAX];
-    size_t size = 0;
-    for (size_t i = 0; text[i]; ++i) {
-        unsigned char c = (unsigned char)text[i];
-        if (c == '\r') {if (text[i + 1] == '\n') continue; c = '\n';}
-        if (c == '\n' && !input->multiline) c = ' ';
-        if (c < 32 && c != '\n' && c != '\t') continue;
-        if (size + 1 >= sizeof(normalized)) return false;
-        normalized[size++] = c == '\t' ? ' ' : (char)c;
-    }
-    normalized[size] = 0;
-    int selected = input->sel_start < 0 ? 0 : abs(input->sel_start - input->cursor);
-    size_t length = strlen(input->text);
-    if (!size || length - (size_t)selected + size > input->max_length) return false;
-    input_delete_selection(input);
-    length = strlen(input->text);
-    memmove(input->text + input->cursor + size, input->text + input->cursor, length - (size_t)input->cursor + 1);
-    memcpy(input->text + input->cursor, normalized, size);
-    input->cursor += (int)size; input->sel_start = -1;
-    return true;
-}
-
-/* Handle keyboard input for a focused text input */
-static void input_handle_keys(Ca_Window *win, Ca_TextInput *inp)
-{
-    int len = (int)strlen(inp->text);
-    bool changed = false;
-
-    /* Process key events */
-    for (uint32_t i = 0; i < win->key_count; ++i) {
-        int key  = win->key_buf[i];
-        int mods = win->key_mods_buf[i];
-        bool primary = (mods & (CA_MOD_CONTROL | CA_MOD_SUPER)) != 0;
-        bool shift = (mods & CA_MOD_SHIFT) != 0;
-        len = (int)strlen(inp->text);
-        if (primary && (key == CA_KEY_C || key == CA_KEY_X)) {
-            if (inp->sel_start >= 0 && inp->sel_start != inp->cursor) {
-                int begin = inp->sel_start < inp->cursor ? inp->sel_start : inp->cursor;
-                int end = inp->sel_start > inp->cursor ? inp->sel_start : inp->cursor;
-                char copy[CA_INPUT_TEXT_MAX]; memcpy(copy, inp->text + begin, (size_t)(end - begin)); copy[end - begin] = 0;
-                ca_clipboard_set_text(win, copy);
-                if (key == CA_KEY_X) changed |= input_delete_selection(inp);
-            }
-            win->key_consumed[key] = true; continue;
-        }
-        if (primary && key == CA_KEY_V && inp->input_mode == CA_INPUT_TEXT) {
-            const char *paste = ca_clipboard_get_text(win);
-            if (paste) changed |= input_insert(inp, paste);
-            win->key_consumed[key] = true; continue;
-        }
-        if (inp->multiline && key == CA_KEY_ENTER) {
-            changed |= input_insert(inp, "\n"); win->key_consumed[key] = true; continue;
-        }
-        if (inp->multiline && (key == CA_KEY_UP || key == CA_KEY_DOWN)) {
-            int row = 0, start = 0, end;
-            while ((end = ca_input_line_end(inp, start)) < inp->cursor && inp->text[end]) {
-                start = end + (inp->text[end] == '\n'); ++row;
-            }
-            if (shift && inp->sel_start < 0) inp->sel_start = inp->cursor;
-            if (!shift) inp->sel_start = -1;
-            char prefix[CA_INPUT_TEXT_MAX]; size_t bytes = (size_t)(inp->cursor - start);
-            memcpy(prefix, inp->text + start, bytes); prefix[bytes] = 0;
-            float x = inp->node->x + inp->node->desc.padding_left + ca_measure_text_px(win, prefix, inp->node->desc.font_size);
-            int target = row + (key == CA_KEY_DOWN ? 1 : -1);
-            if (target < 0) target = 0;
-            inp->cursor = ca_input_hit(inp, x, inp->node->y + inp->node->desc.padding_top +
-                ((float)(target - inp->first_line) + 0.5f) * ca_input_line_height(inp));
-            inp->node->dirty |= CA_DIRTY_CONTENT; win->key_consumed[key] = true; continue;
-        }
-        if (primary && key == CA_KEY_A) {
-            inp->sel_start = 0;
-            inp->cursor = len;
-            inp->node->dirty |= CA_DIRTY_CONTENT;
-            continue;
-        }
-        if (key == CA_KEY_BACKSPACE || key == CA_KEY_DELETE) {
-            if (input_delete_selection(inp)) { changed = true; continue; }
-            inp->sel_start = -1;
-        }
-        if (key == CA_KEY_LEFT || key == CA_KEY_RIGHT || key == CA_KEY_HOME || key == CA_KEY_END) {
-            if (shift && inp->sel_start < 0) inp->sel_start = inp->cursor;
-            if (!shift) inp->sel_start = -1;
-            inp->node->dirty |= CA_DIRTY_CONTENT;
-        }
-
-        if (key == CA_KEY_BACKSPACE) {
-            if (inp->cursor > 0) {
-                /* Delete one byte before cursor (ASCII-safe; for UTF-8 multi-byte
-                   we'd need to walk back, but for the common case this works) */
-                int del_pos = inp->cursor - 1;
-                /* Walk back over UTF-8 continuation bytes */
-                while (del_pos > 0 && (inp->text[del_pos] & 0xC0) == 0x80)
-                    del_pos--;
-                int del_len = inp->cursor - del_pos;
-                memmove(inp->text + del_pos,
-                        inp->text + inp->cursor,
-                        (size_t)(len - inp->cursor + 1));
-                inp->cursor = del_pos;
-                changed = true;
-            }
-        } else if (key == CA_KEY_DELETE) {
-            if (inp->cursor < len) {
-                /* Find length of char at cursor */
-                int char_len = 1;
-                unsigned char c = (unsigned char)inp->text[inp->cursor];
-                if (c >= 0xC0 && c < 0xE0) char_len = 2;
-                else if (c >= 0xE0 && c < 0xF0) char_len = 3;
-                else if (c >= 0xF0) char_len = 4;
-                if (inp->cursor + char_len > len) char_len = len - inp->cursor;
-                memmove(inp->text + inp->cursor,
-                        inp->text + inp->cursor + char_len,
-                        (size_t)(len - inp->cursor - char_len + 1));
-                changed = true;
-            }
-        } else if (key == CA_KEY_LEFT) {
-            if (inp->cursor > 0) {
-                inp->cursor--;
-                while (inp->cursor > 0 && (inp->text[inp->cursor] & 0xC0) == 0x80)
-                    inp->cursor--;
-            }
-        } else if (key == CA_KEY_RIGHT) {
-            if (inp->cursor < len) {
-                inp->cursor++;
-                while (inp->cursor < len && (inp->text[inp->cursor] & 0xC0) == 0x80)
-                    inp->cursor++;
-            }
-        } else if (key == CA_KEY_HOME) {
-            int start = 0, end;
-            if (inp->multiline && !primary) while ((end = ca_input_line_end(inp, start)) < inp->cursor && inp->text[end])
-                start = end + (inp->text[end] == '\n');
-            inp->cursor = start;
-        } else if (key == CA_KEY_END) {
-            if (inp->multiline && !primary) {
-                int start = 0, end;
-                while ((end = ca_input_line_end(inp, start)) < inp->cursor && inp->text[end]) start = end + (inp->text[end] == '\n');
-                inp->cursor = end;
-            } else inp->cursor = len;
-        }
-    }
-
-    /* Process typed characters */
-    for (uint32_t i = 0; i < win->char_count; ++i) {
-        uint32_t cp = win->char_buf[i];
-        if (cp < 32) continue; /* skip control chars */
-        if (!numeric_input_accepts(inp, cp)) continue;
-
-        if (input_delete_selection(inp)) { changed = true; len = (int)strlen(inp->text); }
-        inp->sel_start = -1;
-        char encoded[4];
-        int enc_len = utf8_encode(cp, encoded);
-        if ((size_t)(len + enc_len) <= inp->max_length) {
-            /* Insert at cursor */
-            memmove(inp->text + inp->cursor + enc_len,
-                    inp->text + inp->cursor,
-                    (size_t)(len - inp->cursor + 1));
-            memcpy(inp->text + inp->cursor, encoded, enc_len);
-            inp->cursor += enc_len;
-            len += enc_len;
-            changed = true;
-        }
-    }
-
-    if (inp->multiline && (win->key_count || win->char_count)) {
-        int row = 0, start = 0, end;
-        while ((end = ca_input_line_end(inp, start)) < inp->cursor && inp->text[end]) {
-            start = end + (inp->text[end] == '\n'); ++row;
-        }
-        int visible = (int)((inp->node->h - inp->node->desc.padding_top - inp->node->desc.padding_bottom) / ca_input_line_height(inp));
-        if (visible < 1) visible = 1;
-        int first = inp->first_line;
-        if (row < first) inp->first_line = row;
-        if (row >= first + visible) inp->first_line = row - visible + 1;
-        int rows = 1; start = 0;
-        while (inp->text[(end = ca_input_line_end(inp, start))]) {start = end + (inp->text[end] == '\n'); ++rows;}
-        int maximum = rows > visible ? rows - visible : 0;
-        if (inp->first_line > maximum) inp->first_line = maximum;
-        if (first != inp->first_line) inp->node->dirty |= CA_DIRTY_CONTENT;
-    }
-    if (changed) {
-        inp->node->dirty |= CA_DIRTY_CONTENT;
-        if (inp->on_change)
-            inp->on_change(inp, inp->change_data);
-    }
 }
 
 /** Test the shared hover/drag gutter of splitter node n at window point px, py. */
@@ -5205,12 +4914,7 @@ static bool pointer_over_overlay(Ca_Window *win, float mx, float my, float ui_s)
                 menu_h += is_sep ? cm_sep_h : cm_item_h;
             }
             float cx = cm->open_x, cy = cm->open_y;
-            if (win->sc.extent.width  > 0 && cx + cm_menu_w > (float)win->sc.extent.width)
-                cx = (float)win->sc.extent.width  - cm_menu_w;
-            if (win->sc.extent.height > 0 && cy + menu_h > (float)win->sc.extent.height)
-                cy = (float)win->sc.extent.height - menu_h;
-            if (cx < 0) cx = 0;
-            if (cy < 0) cy = 0;
+            ca_context_menu_clamp(win, cm_menu_w, menu_h, &cx, &cy);
             if (mx >= cx && mx <= cx + cm_menu_w && my >= cy && my <= cy + menu_h)
                 over_overlay = true;
         }
@@ -5287,10 +4991,8 @@ void ca_widget_input_pass(Ca_Window *win)
 
     for (uint32_t i = 0; i < ca_pool_slot_count(&win->input_pool); ++i) {
         Ca_TextInput *input = CA_POOL_AT(win->input_pool, Ca_TextInput, i);
-        if (!input->in_use || !input->selecting) continue;
-        if (!left_down || input->node != win->focused_node) {input->selecting = false; continue;}
-        int cursor = ca_input_hit(input, mx, my);
-        if (cursor != input->cursor) {input->cursor = cursor; input->node->dirty |= CA_DIRTY_CONTENT;}
+        if (!input->in_use || !input->node) continue;
+        ca_text_input_drag(win, input, mx, my, left_down);
     }
 
     /* --- Scrollbar drag handling ---
@@ -5663,7 +5365,7 @@ void ca_widget_input_pass(Ca_Window *win)
         /* --- Keyboard input for focused text input --- */
         Ca_TextInput *finp = input_for_node(win, win->focused_node);
         if (finp) {
-            input_handle_keys(win, finp);
+            ca_text_input_keys(win, finp);
         }
     }
 
@@ -5900,12 +5602,7 @@ void ca_widget_input_pass(Ca_Window *win)
                 /* Apply same screen-edge clamping as paint to get display bounds */
                 float mx_pos = cm->open_x;
                 float my_pos = cm->open_y;
-                if ((int)win->sc.extent.width  > 0 && mx_pos + CTX_MENU_W > (float)win->sc.extent.width)
-                    mx_pos = (float)win->sc.extent.width  - CTX_MENU_W;
-                if ((int)win->sc.extent.height > 0 && my_pos + menu_h > (float)win->sc.extent.height)
-                    my_pos = (float)win->sc.extent.height - menu_h;
-                if (mx_pos < 0.0f) mx_pos = 0.0f;
-                if (my_pos < 0.0f) my_pos = 0.0f;
+                ca_context_menu_clamp(win, CTX_MENU_W, menu_h, &mx_pos, &my_pos);
 
                 bool inside_menu = (mx >= mx_pos && mx <= mx_pos + CTX_MENU_W &&
                                     my >= my_pos && my <= my_pos + menu_h);
@@ -5974,14 +5671,11 @@ void ca_widget_input_pass(Ca_Window *win)
                 if (is_effectively_disabled(inp->node)) continue;
                 if (point_reaches_node(inp->node, mx, my, top_z)) {
                     clicked_focus = inp->node;
-                    if (inp->multiline) {
-                        int previous = inp->cursor;
-                        inp->cursor = ca_input_hit(inp, mx, my);
-                        if (!(win->mouse_mods & CA_MOD_SHIFT)) inp->sel_start = inp->cursor;
-                        else if (inp->sel_start < 0) inp->sel_start = previous;
-                        inp->selecting = true;
-                        inp->node->dirty |= CA_DIRTY_CONTENT;
-                    }
+                    ca_text_input_press(win, inp, mx, my, win->focused_node == inp->node);
+                    /* Numeric inputs use a held drag to change their value. */
+                    if (inp->input_mode != CA_INPUT_TEXT &&
+                        inp->input_mode != CA_INPUT_PASSWORD)
+                        inp->selecting = false;
                     break;
                 }
             }
@@ -6008,6 +5702,11 @@ void ca_widget_input_pass(Ca_Window *win)
             if (old_focus) old_focus->dirty |= CA_DIRTY_CONTENT;
             if (win->focused_node) win->focused_node->dirty |= CA_DIRTY_CONTENT;
         }
+
+        /* A press and release delivered in one frame leave no later one to end on. */
+        Ca_TextInput *pressed = clicked_focus && !left_down
+            ? input_for_node(win, clicked_focus) : NULL;
+        if (pressed) ca_text_input_drag(win, pressed, mx, my, false);
 
         /* Fire one button callback — z-aware and area-aware.  Earlier this
            fired every button at the winning z-index under the cursor; when
@@ -6501,6 +6200,20 @@ void ca_widget_input_pass(Ca_Window *win)
             previous_hovered->dirty |= CA_DIRTY_CONTENT;
         if (win->hovered_node && win->hovered_node->widget_type == CA_WIDGET_SPLITTER)
             win->hovered_node->dirty |= CA_DIRTY_CONTENT;
+        /* Tooltips are painted from the hovered node, which need not have any
+           hover style of its own to cause the repaint that shows or removes one. */
+        if (ca_pool_live_count(&win->tooltip_pool) > 0) {
+            if (previous_hovered) previous_hovered->dirty |= CA_DIRTY_CONTENT;
+            if (win->hovered_node) win->hovered_node->dirty |= CA_DIRTY_CONTENT;
+        }
+    }
+
+    bool hover_text = win->hovered_node &&
+                      win->hovered_node->widget_type == CA_WIDGET_TEXT_INPUT &&
+                      !is_effectively_disabled(win->hovered_node);
+    if (hover_text != win->hover_text) {
+        win->hover_text = hover_text;
+        ca_platform_apply_pointer_cursor(win);
     }
 
     /* Mark any open select dropdown's node dirty every frame so paint_overlays

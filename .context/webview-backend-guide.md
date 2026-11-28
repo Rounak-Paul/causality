@@ -21,6 +21,9 @@ semantics: `include/ca_webview.h`.
   object stays valid until the callback returns. Still do not touch your native object after a host
   call unless you hold a reference.
 
+- `occlusions` are floating Causality surfaces over the clip: let them show through and take no
+  pointer input there.
+
 ## Required behaviour (match webview_cocoa.m)
 - `create`: hidden native view attached to the window's native surface
   (`ca_platform_native_window` / `ca_platform_native_display`), configured from `Ca_WebViewDesc`:

@@ -15,12 +15,24 @@ extern "C" {
 /** Opaque native web view owned by one Ca_WebView. */
 typedef struct Ca_WebViewNative Ca_WebViewNative;
 
+enum { CA_WEBVIEW_OCCLUSION_MAX = 8 };
+
+/** A rounded rectangle in logical window points, top-left origin. */
+typedef struct Ca_WebViewRect {
+    float x, y, w, h;
+    float corner_radius;
+} Ca_WebViewRect;
+
 /** Where a native view sits, in logical window points, top-left origin. */
 typedef struct Ca_WebViewFrame {
     float x, y, w, h;                     /* full page rectangle                    */
     float clip_x, clip_y, clip_w, clip_h; /* visible part; subset of the rectangle  */
     float corner_radius;                  /* applied only when nothing is clipped   */
     bool  visible;
+    /* Causality surfaces floating over the visible part. The backend must let
+       them show through and receive no pointer input there. */
+    uint32_t       occlusion_count;
+    Ca_WebViewRect occlusions[CA_WEBVIEW_OCCLUSION_MAX];
 } Ca_WebViewFrame;
 
 /** Live engine state the backend reports with every event. */

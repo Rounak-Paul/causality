@@ -880,7 +880,7 @@ static int resize_edge_for_pos(int win_w, int win_h, double cx, double cy)
     return edge;
 }
 
-static GLFWcursor *s_cursors[3]; /* hresize, vresize, crossresize */
+static GLFWcursor *s_cursors[4]; /* hresize, vresize, crossresize, text */
 static bool        s_cursors_init = false;
 
 /*
@@ -895,6 +895,7 @@ static void ensure_cursors(void)
     s_cursors[0] = glfwCreateStandardCursor(GLFW_HRESIZE_CURSOR);
     s_cursors[1] = glfwCreateStandardCursor(GLFW_VRESIZE_CURSOR);
     s_cursors[2] = glfwCreateStandardCursor(GLFW_RESIZE_ALL_CURSOR);
+    s_cursors[3] = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
     s_cursors_init = true;
 }
 
@@ -909,6 +910,13 @@ void ca_platform_set_default_cursor(Ca_Window *win)
 {
     if (!win || !win->in_use || !win->platform_handle) return;
     glfwSetCursor(win->platform_handle, NULL);
+}
+
+void ca_platform_apply_pointer_cursor(Ca_Window *win)
+{
+    if (!win || !win->in_use || !win->platform_handle) return;
+    ensure_cursors();
+    glfwSetCursor(win->platform_handle, win->hover_text ? s_cursors[3] : NULL);
 }
 
 bool ca_platform_primary_button_held(Ca_Window *win)
@@ -1176,7 +1184,7 @@ void ca_platform_window_resize_pass(Ca_Window *win)
     int edge = resize_edge_for_pos(win_w, win_h, cx, cy);
 
     if (edge == 0) {
-        glfwSetCursor(win->platform_handle, NULL);
+        ca_platform_apply_pointer_cursor(win);
         return;
     }
 

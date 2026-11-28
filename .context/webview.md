@@ -28,8 +28,9 @@ Platform-native web engine hosted as a child view over a layout node, like Tauri
 - Host keys: a local NSEvent monitor forwards F9 (debug overlay) from a focused web view to the GLFW content view, otherwise WebKit swallows it. While `window->debug_overlay` is on, web views are hidden (the overlay is Vulkan-drawn beneath them) and focus returns to the content view. `ca_window_input_key` wakes the idle loop on F9.
 
 ## Limits
-- Native overlay: always above Causality paint within its rect; popups/menus/tooltips cannot cover it (modals hide non-contained web views).
-- Pointer input inside the rect never reaches Causality.
+- Native overlay: above Causality paint within its rect. Draw commands marked `floating` (tooltip, context menu, select and menubar popups) become `Ca_WebViewFrame.occlusions`; macOS masks and hit-test-excludes those holes, other backends ignore them. Modals hide non-contained web views.
+- Pointer (macOS): GLFW only hears movement as first responder, so `routePointer` forwards moves/presses over non-page content and returns focus on press, including content layered over a page rect.
+- Pointer input inside the rect reaches Causality only over occlusions and, on macOS, content layered over the page.
 
 ## Tests
 `tests/ca_webview_tests.c` (`causality_webview_tests`, real window + WKWebView): load, title/URL/progress state, eval JSON/error, bridge round trip with hostile string, policy cancel, history, new-window, load failure (file URL; HTTP failure not verifiable in the agent sandbox — no network), geometry vs node rect, hide/show, zoom/focus guards, rebuild retention, removal and removal from inside the event callback. ASan+UBSan clean; all 15 Causality suites pass.

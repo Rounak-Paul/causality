@@ -5,6 +5,7 @@
    a sibling of the GLFW window's content view. Shared WebKit logic lives in webview_wk.m. */
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 #define GLFW_INCLUDE_NONE
 #define GLFW_EXPOSE_NATIVE_COCOA
@@ -22,12 +23,64 @@ static const CGFloat kFrameEpsilon = 0.01;
 /* Keys the host window handles itself (debug overlay). WebKit would otherwise swallow them. */
 static const unsigned short kHostKeyCodeF9 = 101;
 
-/** Container that clips the page to the visible part of its layout rectangle. */
+/**
+ * Container that clips the page to the visible part of its layout rectangle and cuts
+ * holes in it where Causality surfaces float above the page.
+ */
 @interface CaWebViewClip : NSView
+@property (nonatomic, copy) NSArray<NSValue *> *holes;
+- (void)cutHoles:(const Ca_WebViewFrame *)frame;
 @end
 
 @implementation CaWebViewClip
 - (BOOL)isFlipped { return YES; }
+
+/** Pointer input over a hole belongs to the Causality surface showing through it. */
+- (NSView *)hitTest:(NSPoint)point
+{
+    NSPoint local = [self convertPoint:point fromView:self.superview];
+    for (NSValue *hole in self.holes)
+        if (NSPointInRect(local, hole.rectValue)) return nil;
+    return [super hitTest:point];
+}
+
+/*
+ * Each hole is an even-odd mask of everything but that hole. Masking each mask with the
+ * next intersects them, so overlapping holes stay open.
+ */
+- (void)cutHoles:(const Ca_WebViewFrame *)frame
+{
+    NSMutableArray<NSValue *> *holes = [NSMutableArray array];
+    CALayer *mask = nil;
+    BOOL flipped = self.layer.contentsAreFlipped;
+    CGRect bounds = CGRectMake(0, 0, frame->clip_w, frame->clip_h);
+    for (uint32_t i = 0; i < frame->occlusion_count; ++i) {
+        const Ca_WebViewRect *occlusion = &frame->occlusions[i];
+        NSRect hole = NSMakeRect(occlusion->x - frame->clip_x, occlusion->y - frame->clip_y,
+                                 occlusion->w, occlusion->h);
+        [holes addObject:[NSValue valueWithRect:hole]];
+        CGRect cut = NSRectToCGRect(hole);
+        if (!flipped) cut.origin.y = bounds.size.height - CGRectGetMaxY(cut);
+        CGFloat radius = fmin(occlusion->corner_radius,
+                              fmin(cut.size.width, cut.size.height) * 0.5);
+
+        CGMutablePathRef path = CGPathCreateMutable();
+        CGPathAddRect(path, NULL, bounds);
+        CGPathAddRoundedRect(path, NULL, cut, radius, radius);
+        CAShapeLayer *layer = [CAShapeLayer layer];
+        layer.frame = bounds;
+        layer.fillRule = kCAFillRuleEvenOdd;
+        layer.path = path;
+        CGPathRelease(path);
+        layer.mask = mask;
+        mask = layer;
+    }
+    self.holes = holes;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.mask = mask;
+    [CATransaction commit];
+}
 @end
 
 /** WKWebView that routes standard editing shortcuts when the host app has no Edit menu. */
@@ -62,7 +115,8 @@ static const unsigned short kHostKeyCodeF9 = 101;
 @interface CaWebViewHost : CaWebKitHost
 @property (nonatomic, weak) NSWindow *window;
 @property (nonatomic, strong) CaWebViewClip *clip;
-@property (nonatomic, strong) id keyMonitor;
+@property (nonatomic, strong) id eventMonitor;
+@property (nonatomic) BOOL pointerOutsidePages;
 @property (nonatomic, strong) NSMutableArray<void (^)(BOOL)> *pendingDialogs;
 @property (nonatomic, weak) NSWindow *sheet;
 - (BOOL)attachToWindow:(NSWindow *)window configuration:(WKWebViewConfiguration *)config
@@ -98,6 +152,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
                      fabs(frame->clip_w - frame->w) < kFrameEpsilon &&
                      fabs(frame->clip_h - frame->h) < kFrameEpsilon;
     self.clip.layer.cornerRadius = unclipped ? frame->corner_radius : 0.0;
+    [self.clip cutHoles:frame];
     self.clip.hidden = NO;
     [self presentPendingDialog];
 }
@@ -127,7 +182,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
 
     self.clip = clip;
     [self adoptPage:page description:desc];
-    [self installKeyMonitor];
+    [self installEventMonitor];
     return YES;
 }
 
@@ -149,16 +204,57 @@ static const unsigned short kHostKeyCodeF9 = 101;
     return window->platform_handle && glfwGetCocoaWindow(window->platform_handle) == self.window;
 }
 
-/** Route host-reserved keys to the window's own input instead of the page. */
-- (void)installKeyMonitor
+/** Whether the pointer event falls on any web page rather than on Causality content. */
+static BOOL event_hits_page(NSEvent *event, NSView *content)
+{
+    NSView *root = content.superview;
+    for (NSView *view = [root hitTest:event.locationInWindow]; view; view = view.superview)
+        if ([view isKindOfClass:[CaWebViewClip class]]) return YES;
+    return NO;
+}
+
+/*
+ * AppKit sends pointer movement only to the first responder, and Causality learns the
+ * pointer position from it. While a page has focus, pass on movement over Causality
+ * content. On a press there, report where it happened and take focus back from the page,
+ * including where Causality content is layered over a page's rectangle.
+ */
+- (void)routePointer:(NSEvent *)event content:(NSView *)content
+{
+    BOOL focused = [self hasFocus];
+    if (event.type == NSEventTypeMouseMoved) {
+        if (!focused) return;
+        if (!event_hits_page(event, content)) {
+            self.pointerOutsidePages = YES;
+            [content mouseMoved:event];
+        } else if (self.pointerOutsidePages) {
+            self.pointerOutsidePages = NO;
+            [content mouseExited:event];
+        }
+    } else if (!event_hits_page(event, content)) {
+        [content mouseMoved:event];
+        if (focused) [self.window makeFirstResponder:content];
+    }
+}
+
+/** Observe window input a focused page would otherwise keep from Causality. */
+- (void)installEventMonitor
 {
     __weak CaWebViewHost *weakSelf = self;
-    self.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp)
-                                                            handler:^NSEvent *(NSEvent *event) {
+    NSEventMask mask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskMouseMoved |
+                       NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown;
+    self.window.acceptsMouseMovedEvents = YES;
+    self.eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
+                                                              handler:^NSEvent *(NSEvent *event) {
         CaWebViewHost *host = weakSelf;
-        if (!host || event.window != host.window || event.keyCode != kHostKeyCodeF9 || ![host hasFocus])
-            return event;
         NSView *content = host.window.contentView;
+        if (!content || event.window != host.window) return event;
+        if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp) {
+            [host routePointer:event content:content];
+            return event;
+        }
+        /* Keys the host window handles itself would otherwise be swallowed by WebKit. */
+        if (event.keyCode != kHostKeyCodeF9 || ![host hasFocus]) return event;
         if (event.type == NSEventTypeKeyDown) [content keyDown:event];
         else [content keyUp:event];
         return nil;
@@ -167,8 +263,8 @@ static const unsigned short kHostKeyCodeF9 = 101;
 
 - (void)teardown
 {
-    if (self.keyMonitor) [NSEvent removeMonitor:self.keyMonitor];
-    self.keyMonitor = nil;
+    if (self.eventMonitor) [NSEvent removeMonitor:self.eventMonitor];
+    self.eventMonitor = nil;
     if ([self hasFocus]) [self.window makeFirstResponder:self.window.contentView];
     [super teardown];
     NSArray<void (^)(BOOL)> *dialogs = [self.pendingDialogs copy];

@@ -5,6 +5,10 @@
 #pragma once
 
 #include "ca_internal.h"
+
+/* Places a context menu of the given size, opened at (x, y), inside the window. */
+void ca_context_menu_clamp(const Ca_Window *win, float width, float height,
+                           float *x, float *y);
 #include "css.h"
 
 #define CA_WHEEL_SCROLL_PX 30.0f

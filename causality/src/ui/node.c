@@ -9,6 +9,7 @@
 #include "menu_storage.h"
 #include "viewport.h"
 #include "webview.h"
+#include "text_input.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -190,6 +191,9 @@ void ca_node_system_shutdown(Ca_Window *win)
     ca_dyn_array_destroy(&win->sorted_index_storage);
     ca_pool_destroy(&win->label_pool, NULL, NULL);
     ca_pool_destroy(&win->button_pool, NULL, NULL);
+    for (size_t i = 0; i < ca_pool_slot_count(&win->input_pool); ++i)
+        if (ca_pool_slot_live(&win->input_pool, i))
+            ca_text_input_release(CA_POOL_AT(win->input_pool, Ca_TextInput, i));
     ca_pool_destroy(&win->input_pool, NULL, NULL);
     ca_pool_destroy(&win->checkbox_pool, NULL, NULL);
     ca_pool_destroy(&win->radio_pool, NULL, NULL);
@@ -301,7 +305,10 @@ static void release_widget(Ca_Node *node)
         break;
     }
     case CA_WIDGET_BUTTON: ca_pool_release(&window->button_pool, node->widget); break;
-    case CA_WIDGET_TEXT_INPUT: ca_pool_release(&window->input_pool, node->widget); break;
+    case CA_WIDGET_TEXT_INPUT:
+        ca_text_input_release(node->widget);
+        ca_pool_release(&window->input_pool, node->widget);
+        break;
     case CA_WIDGET_CHECKBOX: ca_pool_release(&window->checkbox_pool, node->widget); break;
     case CA_WIDGET_RADIO: ca_pool_release(&window->radio_pool, node->widget); break;
     case CA_WIDGET_SLIDER: ca_pool_release(&window->slider_pool, node->widget); break;
@@ -390,6 +397,7 @@ static void free_subtree(Ca_Node *node)
         Ca_Window *w = node->window;
         if (w->focused_node        == node) w->focused_node        = NULL;
         if (w->hovered_node        == node) w->hovered_node        = NULL;
+        if (w->caret_node          == node) w->caret_node          = NULL;
         if (w->drag_node           == node) w->drag_node           = NULL;
         if (w->user_drag_node      == node) w->user_drag_node      = NULL;
         if (w->scrollbar_drag_node == node) w->scrollbar_drag_node = NULL;

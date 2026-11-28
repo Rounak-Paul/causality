@@ -1079,6 +1079,7 @@ typedef struct Ca_InputDesc {
     void       *change_data;
     Ca_InputMode input_mode;       /* text or validated numeric editing      */
     float       drag_speed;        /* numeric units per horizontal pixel     */
+    bool        select_on_focus;   /* a click that focuses the field selects all of it */
     const char *id;                /* CSS id  (without #)                    */
     const char *style;             /* space-separated CSS class names        */
     bool        hidden;            /* display: none — removed from layout    */
@@ -1797,6 +1798,36 @@ CA_API bool ca_input_is_focused(const Ca_TextInput *input);
 
 /* Programmatically focus the text input and select all of its content. */
 CA_API void ca_input_focus(Ca_TextInput *input);
+
+/* Editing commands a text input performs on its selection. */
+typedef enum Ca_InputCommand {
+    CA_INPUT_COMMAND_CUT,
+    CA_INPUT_COMMAND_COPY,
+    CA_INPUT_COMMAND_PASTE,
+    CA_INPUT_COMMAND_SELECT_ALL,
+    CA_INPUT_COMMAND_UNDO,
+    CA_INPUT_COMMAND_REDO,
+} Ca_InputCommand;
+
+/* Perform an editing command, reporting any text change through on_change. */
+CA_API void ca_input_command(Ca_TextInput *input, Ca_InputCommand command);
+
+/* Select from anchor to cursor, as byte offsets clamped to character boundaries.
+ * Equal offsets place the cursor. */
+CA_API void ca_input_set_selection(Ca_TextInput *input, int anchor, int cursor);
+
+/* Report whether text is selected. begin and end receive the ordered byte offsets,
+ * both equal to the cursor when nothing is selected; either may be NULL. */
+CA_API bool ca_input_selection(const Ca_TextInput *input, int *begin, int *end);
+
+/*
+ * Offer a completion for typed text. When text starts with the input's content,
+ * ignoring ASCII case, and the cursor is at the end with nothing selected, the rest
+ * is appended and selected so further typing replaces it. on_change is not called.
+ *
+ * Returns true when the completion was applied.
+ */
+CA_API bool ca_input_complete(Ca_TextInput *input, const char *text);
 
 /*
  * Report whether a key was pressed this frame while the input was active.

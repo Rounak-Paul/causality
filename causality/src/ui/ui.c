@@ -10,6 +10,7 @@
 #include "paint.h"
 #include "widget.h"
 #include "webview.h"
+#include "text_input.h"
 #include "css.h"
 #include "title_bar.h"
 #include "menu_storage.h"
@@ -250,6 +251,8 @@ void ca_ui_update(Ca_Instance *inst)
         if (ca_tabbar_tick(win, now)) any_transitions = true;
         win->dbg_transition_count = trans_count;
         ca_profile_end(inst, "Platform UI Transitions");
+
+        ca_text_input_blink(win);
 
         /* 3. Check what kind of work this window needs */
         bool any_layout  = false;

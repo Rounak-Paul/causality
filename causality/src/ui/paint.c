@@ -4,6 +4,7 @@
 /* paint.c — CPU-side draw command generation */
 #include "../platform/platform.h"
 #include "paint.h"
+#include "text_input.h"
 #include "node.h"
 #include "widget.h"
 #include "font.h"
@@ -165,10 +166,10 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
 static void paint_inline_children(Ca_Window *win, Ca_Font *font,
                                   Ca_Node *node, ClipRect clip);
 static void paint_input_area(Ca_Window *win, Ca_Font *font, Ca_TextInput *input, bool caret);
+static void paint_input_line(Ca_Window *win, Ca_Font *font, Ca_TextInput *input);
 static void paint_text_left(Ca_Window *win, Ca_Font *font,
                             Ca_Node *node,
                             const char *text, uint32_t packed_color);
-static void ca_mask_password_text(const char *real_text, char *out, size_t out_size);
 static void paint_cursor(Ca_Window *win, Ca_Font *font,
                          Ca_Node *node, const char *text, int cursor_cp_count, uint32_t text_color);
 static void paint_focus_ring(Ca_Window *win, Ca_Node *node);
@@ -631,20 +632,10 @@ static void paint_node_content(Ca_Window *win, Ca_Font *font, Ca_Node *node, Cli
     case CA_WIDGET_TEXT_INPUT: {
         Ca_TextInput *inp = (Ca_TextInput *)node->widget;
         if (inp && inp->in_use) {
-            if (inp->multiline) {
+            if (inp->multiline)
                 paint_input_area(win, font, inp, false);
-            } else if (inp->text[0] != '\0') {
-                if (inp->input_mode == CA_INPUT_PASSWORD && !inp->password_visible) {
-                    char masked[CA_INPUT_TEXT_MAX];
-                    ca_mask_password_text(inp->text, masked, sizeof(masked));
-                    paint_text_left(win, font, node, masked, inp->text_color);
-                } else {
-                    paint_text_left(win, font, node, inp->text, inp->text_color);
-                }
-            } else if (inp->placeholder[0] != '\0') {
-                paint_text_left(win, font, node, inp->placeholder,
-                                win_palette(win)->text_dim);
-            }
+            else
+                paint_input_line(win, font, inp);
             /* Cursor is painted in the decoration pass, not cached */
         }
         break;
@@ -1975,47 +1966,6 @@ static void paint_text(Ca_Window *win, Ca_Font *font,
                           baseline_logical, rgba, node_clip);
 }
 
-/* Build the masked glyph string for a CA_INPUT_PASSWORD field: one
- * CA_ICON_NF_MD_RABBIT glyph per character of real_text, rather than a
- * literal '*' repeat.
- *
- * The Nerd Font rabbit icon is a single 4-byte UTF-8 codepoint (Private
- * Use Area, not a color emoji), so it renders through the same glyph
- * atlas as every other CA_ICON_* glyph Sol/Causality already draws —
- * no separate emoji-font page lookup, unlike an actual 🐰 emoji would
- * need. Because each mask glyph is a fixed 4 bytes regardless of what
- * real character it stands in for, callers must measure/index this
- * string by CODEPOINT count, never by byte offset into real_text — see
- * measure_text_advance's cp_count parameter and its call site below.
- *
- * real_text  The real field value (never itself modified or exposed
- *            beyond this translation unit's painting code).
- * out        Destination buffer for the masked string.
- * out_size   Capacity of out, including the terminating NUL. Masking
- *            truncates (rather than overflowing) if real_text has more
- *            characters than fit — matches every other fixed-capacity
- *            text buffer in this codebase failing safe by truncation.
- */
-static void ca_mask_password_text(const char *real_text, char *out, size_t out_size)
-{
-    static const char glyph[] = CA_ICON_NF_MD_RABBIT;
-    const size_t glyph_len = sizeof(glyph) - 1u;   /* exclude glyph's own NUL */
-
-    if (!out || out_size == 0u) return;
-    out[0] = '\0';
-    if (!real_text) return;
-
-    const char *p = real_text;
-    size_t written = 0u;
-    while (*p) {
-        (void)ca_utf8_decode(&p);   /* advance one real codepoint */
-        if (written + glyph_len + 1u > out_size) break;   /* +1 for NUL */
-        memcpy(out + written, glyph, glyph_len);
-        written += glyph_len;
-    }
-    out[written] = '\0';
-}
-
 /* Emit glyph draw commands for a text string LEFT-ALIGNED in the given node rect,
    respecting padding. Used for text inputs. */
 static void paint_text_left(Ca_Window *win, Ca_Font *font,
@@ -2160,6 +2110,58 @@ static void paint_cursor(Ca_Window *win, Ca_Font *font,
     ClipRect clip = find_clip_for_node(node);
     ClipRect input_clip = clip_intersect(clip, node->x, node->y, node->w, node->h, 0.0f);
     set_clip(cmd, input_clip);
+}
+
+/* Returns the node a single-line input's text is laid out in: its content box, shifted by
+   the horizontal scroll and clipped to the input. */
+static Ca_Node input_text_box(Ca_Node *node, float scroll)
+{
+    Ca_Node box = *node;
+    box.parent = node;
+    box.x = node->x + node->desc.padding_left;
+    box.w = fmaxf(0.0f, node->w - node->desc.padding_left - node->desc.padding_right);
+    box.desc.padding_left = -scroll;
+    box.desc.padding_right = 0.0f;
+    box.desc.corner_radius = 0.0f;
+    return box;
+}
+
+/* Paint a single-line input's selection and text, or its placeholder. */
+static void paint_input_line(Ca_Window *win, Ca_Font *font, Ca_TextInput *input)
+{
+    Ca_Node *node = input->node;
+    bool focused = node == win->focused_node;
+    ca_text_input_scroll(input, focused);
+    if (!input->text[0]) {
+        paint_text_left(win, font, node, input->placeholder, win_palette(win)->text_dim);
+        return;
+    }
+    Ca_Node box = input_text_box(node, input->scroll);
+    int begin, end;
+    if (focused && ca_input_selection(input, &begin, &end) &&
+        ca_window_reserve_draw_commands(win, (size_t)win->draw_cmd_count + 1u)) {
+        float left = ca_text_input_offset_x(input, begin);
+        float right = ca_text_input_offset_x(input, end);
+        float scale = win->ui_scale > 0.0f ? win->ui_scale : 1.0f;
+        float size = node->desc.font_size > 0.0f ? node->desc.font_size : font->default_size;
+        float height = fminf(node->h, size * scale * 1.35f);
+        Ca_DrawCmd *cmd = &win->draw_cmds[win->draw_cmd_count++];
+        memset(cmd, 0, sizeof(*cmd));
+        cmd->type = CA_DRAW_RECT;
+        cmd->x = box.x - input->scroll + left;
+        cmd->y = node->y + (node->h - height) * 0.5f;
+        cmd->w = right - left;
+        cmd->h = height;
+        unpack_color(win_palette(win)->accent, &cmd->r, &cmd->g, &cmd->b, &cmd->a);
+        cmd->a *= 0.35f;
+        cmd->z_index = node->desc.z_index;
+        cmd->in_use = true;
+        set_clip(cmd, clip_intersect(text_clip_for_node(node), box.x, node->y, box.w,
+                                     node->h, 0.0f));
+    }
+    char display[CA_INPUT_TEXT_MAX];
+    ca_text_input_display(input, display, sizeof(display));
+    paint_text_left(win, font, &box, display, input->text_color);
 }
 
 /* Paint wrapped input rows and selection, or its uncached caret, with the same geometry as hit testing. */
@@ -2616,6 +2618,7 @@ static void paint_overlays(Ca_Instance *inst, Ca_Window *win)
                 }
                 c->in_use = true;
                 c->overlay = true;
+                c->floating = true;
             }
             /* Track which option is under the cursor; fire on_hover when it changes. */
             int new_hover = -1;
@@ -2735,6 +2738,7 @@ static void paint_overlays(Ca_Instance *inst, Ca_Window *win)
                 }
                 c->in_use = true;
                 c->overlay = true;
+                c->floating = true;
             }
             uint32_t glyph_start = win->draw_cmd_count;
             Ca_Node tmp;
@@ -2784,12 +2788,7 @@ static void paint_overlays(Ca_Instance *inst, Ca_Window *win)
             /* Clamp to window edges */
             float mx_pos = cm->open_x;
             float my_pos = cm->open_y;
-            if (win->sc.extent.width  > 0 && mx_pos + menu_w > (float)win->sc.extent.width)
-                mx_pos = (float)win->sc.extent.width  - menu_w;
-            if (win->sc.extent.height > 0 && my_pos + menu_h > (float)win->sc.extent.height)
-                my_pos = (float)win->sc.extent.height - menu_h;
-            if (mx_pos < 0) mx_pos = 0;
-            if (my_pos < 0) my_pos = 0;
+            ca_context_menu_clamp(win, menu_w, menu_h, &mx_pos, &my_pos);
 
             /* Background */
             if (ca_window_reserve_draw_commands(win, (size_t)win->draw_cmd_count + 1u)) {
@@ -2807,6 +2806,7 @@ static void paint_overlays(Ca_Instance *inst, Ca_Window *win)
                 }
                 c->in_use = true;
                 c->overlay = true;
+                c->floating = true;
             }
 
             /* Items */
@@ -2948,6 +2948,7 @@ static void paint_overlays(Ca_Instance *inst, Ca_Window *win)
                 unpack_color(menu_style.background, &c->r, &c->g, &c->b, &c->a);
                 c->in_use = true;
                 c->overlay = true;
+                c->floating = true;
                 if (use_fallback_chrome) {
                     c->border_width = 1.0f * ui_s;
                     unpack_color(or_palette(mb->dropdown_border, win_palette(win)->separator),
@@ -3063,6 +3064,7 @@ static void paint_overlays(Ca_Instance *inst, Ca_Window *win)
                                  &c->r, &c->g, &c->b, &c->a);
                     c->in_use      = true;
                     c->overlay     = true;
+                    c->floating = true;
                     if (use_fallback_chrome) {
                         c->border_width = 1.0f * ui_s;
                         unpack_color(or_palette(mb->dropdown_border, win_palette(win)->separator),
@@ -3451,30 +3453,22 @@ void ca_paint_pass(Ca_Instance *inst, Ca_Window *win)
             for (uint32_t i = 0; i < ca_pool_slot_count(&win->input_pool); ++i) {
                 Ca_TextInput *inp = CA_POOL_AT(win->input_pool, Ca_TextInput, i);
                 if (inp->in_use && inp->node == win->focused_node) {
-                    /* inp->cursor is a byte offset into inp->text (how
-                       editing/backspace already track it). paint_cursor
-                       takes a codepoint count, so convert here — see
-                       measure_text_advance's comment for why a byte
-                       offset can't index a password field's masked
-                       string, whose glyphs are a different byte width
-                       per character than the real text. */
-                    int cursor_cp = 0;
-                    {
-                        const char *p = inp->text;
-                        const char *cursor_byte = inp->text + inp->cursor;
-                        while (*p && p < cursor_byte) {
-                            (void)ca_utf8_decode(&p);
-                            cursor_cp++;
-                        }
-                    }
+                    int begin, end;
+                    if (!win->caret_visible || ca_input_selection(inp, &begin, &end))
+                        break;
                     if (inp->multiline) {
                         paint_input_area(win, font, inp, true);
-                    } else if (inp->input_mode == CA_INPUT_PASSWORD && !inp->password_visible) {
-                        char masked[CA_INPUT_TEXT_MAX];
-                        ca_mask_password_text(inp->text, masked, sizeof(masked));
-                        paint_cursor(win, font, inp->node, masked, cursor_cp, inp->text_color);
                     } else {
-                        paint_cursor(win, font, inp->node, inp->text, cursor_cp, inp->text_color);
+                        /* The caret takes a codepoint count so it can index masked text. */
+                        int count = 0;
+                        for (int c = 0; c < inp->cursor && inp->text[c]; ++c)
+                            if (((unsigned char)inp->text[c] & 0xc0) != 0x80) ++count;
+                        ca_text_input_scroll(inp, true);
+                        char display[CA_INPUT_TEXT_MAX];
+                        ca_text_input_display(inp, display, sizeof(display));
+                        Ca_Node box = input_text_box(inp->node, inp->scroll);
+                        box.w = fmaxf(box.w, inp->node->w - inp->node->desc.padding_left);
+                        paint_cursor(win, font, &box, display, count, inp->text_color);
                     }
                     break;
                 }

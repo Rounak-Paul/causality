@@ -64,3 +64,5 @@ bool ca_platform_primary_button_held(Ca_Window *window);
 /** Set the horizontal resize cursor or restore the platform default. */
 void ca_platform_set_horizontal_drag_cursor(Ca_Window *window);
 void ca_platform_set_default_cursor(Ca_Window *window);
+/* Shows the I-beam while the pointer is over editable text, else the arrow. */
+void ca_platform_apply_pointer_cursor(Ca_Window *window);

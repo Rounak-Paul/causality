@@ -10,10 +10,10 @@
  * android.webkit.WebView on Android. The backend is chosen when Causality is built and
  * applications use this one API on every platform. It is not rendered through Vulkan, so:
  *
- *   - it always paints above Causality content inside its rectangle;
- *     popups, menus and tooltips cannot overlap it. While a modal is
- *     visible, or the F9 debug overlay is on, web views are hidden so
- *     Causality's own UI can show.
+ *   - it paints above Causality content inside its rectangle. On macOS
+ *     tooltips, menus and dropdowns show through it; on other platforms
+ *     they cannot overlap it. While a modal is visible, or the F9 debug
+ *     overlay is on, web views are hidden so Causality's own UI can show.
  *   - it receives pointer, wheel and keyboard input directly from the OS
  *     while it has focus; Causality widgets beneath it see nothing.
  *   - its rectangle follows the node's layout, clipped by every ancestor

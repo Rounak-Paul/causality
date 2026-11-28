@@ -6,6 +6,7 @@
 
 #include "ca_internal.h"
 #include "ca_reactive.h"
+#include "../src/platform/window.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -127,6 +128,7 @@ static void build(Ca_Div *div, void *data)
     (void)div;
     ca_div_begin(&(Ca_DivDesc){ .id = "header", .height = 40.0f, .width = 100.0f });
     ca_div_end();
+    ca_tooltip(&(Ca_TooltipDesc){ .text = "A tooltip reaching over the page" });
     ca_div_begin(&(Ca_DivDesc){ .id = "wrap", .hidden = ca_signal_get_bool(probe->hidden) });
     if (ca_signal_get_bool(probe->show))
         probe->view = ca_webview(&(Ca_WebViewDesc){
@@ -406,6 +408,23 @@ static bool test_geometry_and_visibility(Ca_Instance *instance, Probe *probe)
     return true;
 }
 
+/** A tooltip painted over the page is cut out of the native view until it goes away. */
+static bool test_floating_surface(Ca_Instance *instance, Ca_Window *window, Probe *probe)
+{
+    const Ca_Node *page = probe->view->node;
+    ca_window_input_move(window, page->x + 20.0, page->y - 4.0);
+    ca_instance_wake();
+    pump_frames(instance, 15);
+    CHECK(probe->view->applied.occlusion_count == 1u);
+    const Ca_WebViewRect *hole = &probe->view->applied.occlusions[0];
+    CHECK(hole->w > 0.0f && hole->y + hole->h > page->y);
+
+    ca_window_input_leave(window);
+    pump_frames(instance, 15);
+    CHECK(probe->view->applied.occlusion_count == 0u);
+    return true;
+}
+
 /** Focus handover and zoom/blur calls are safe and observable. */
 static bool test_focus_and_zoom(Ca_Instance *instance, Probe *probe)
 {
@@ -497,6 +516,7 @@ int main(void)
 
     bool ok = test_page_lifecycle(instance, &probe) &&
               test_geometry_and_visibility(instance, &probe) &&
+              test_floating_surface(instance, window, &probe) &&
               test_focus_and_zoom(instance, &probe) &&
               test_rebuild_and_removal(instance, window, &probe) &&
               test_removal_inside_callback(instance, window, &probe) &&
