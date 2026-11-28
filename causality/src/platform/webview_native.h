@@ -81,6 +81,18 @@ void ca_webview_native_go_back(Ca_WebViewNative *native);
 void ca_webview_native_go_forward(Ca_WebViewNative *native);
 void ca_webview_native_set_zoom(Ca_WebViewNative *native, double factor);
 
+/** Run script in the isolated script's world. Returns false when unsupported. */
+bool ca_webview_native_eval_isolated(Ca_WebViewNative *native, const char *script);
+
+/** Copy serialized history into buffer when it fits and return its size, or 0 when unavailable. */
+size_t ca_webview_native_save_state(const Ca_WebViewNative *native, void *buffer, size_t capacity);
+
+/** Restore serialized history. Returns false when nothing was restored. */
+bool ca_webview_native_restore_state(Ca_WebViewNative *native, const void *state, size_t size);
+
+/** Deliver a notification activation to the page that raised it. */
+void ca_webview_native_notification_clicked(Ca_WebViewNative *native, uint64_t id);
+
 /** Run script; on completion the backend calls ca_webview_host_eval_done unless destroyed first. */
 bool ca_webview_native_eval(Ca_WebViewNative *native, const char *script,
                             Ca_WebViewEvalFn on_result, void *user_data);
@@ -109,6 +121,14 @@ void ca_webview_host_state(Ca_WebView *owner, const Ca_WebViewState *state);
  */
 void ca_webview_host_new_window(Ca_WebView *owner, const Ca_WebViewState *state, const char *url,
                                 Ca_WebViewNative *popup);
+
+/** Report a message from the isolated script of a page at origin. */
+void ca_webview_host_isolated_message(Ca_WebView *owner, const Ca_WebViewState *state,
+                                      const char *origin, const char *message);
+
+/** Report a notification raised by a permitted page. */
+void ca_webview_host_notification(Ca_WebView *owner, const Ca_WebViewState *state,
+                                  const Ca_WebViewNotification *notification);
 
 /** Ask the user's navigation policy whether url may load. */
 bool ca_webview_host_allow_navigation(Ca_WebView *owner, const char *url);

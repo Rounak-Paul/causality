@@ -26,16 +26,26 @@
 @property (nonatomic) Ca_WebView *owner;
 @property (nonatomic, readonly) BOOL tornDown;
 @property (nonatomic, copy) NSString *documentScript;
+@property (nonatomic, copy) NSString *isolatedScript;
 @property (nonatomic) BOOL devtools;
 @property (nonatomic, strong) WKWebView *page;
 @property (nonatomic, strong) WKUserContentController *controller;
 @property (nonatomic, strong) CaWebViewMessageProxy *proxy;
+/** Frames and page identifiers of recent notifications, keyed by native identifier. */
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSArray *> *notifications;
+/** The grant generation the installed user scripts were built from. */
+@property (nonatomic) NSUInteger scriptGeneration;
 
 /** Build a configuration carrying the JavaScript bridge, the init script and developer settings. */
 - (WKWebViewConfiguration *)makeConfigurationFor:(const Ca_WebViewDesc *)desc;
 
 /** Install the bridge and init script on a configuration, replacing its content controller. */
 - (void)installScriptsOn:(WKWebViewConfiguration *)config;
+
+/**
+ * Ask the user to approve a request from frame's site. Platforms without a prompt refuse.
+ */
+- (void)askUser:(NSString *)question frame:(WKFrameInfo *)frame completion:(void (^)(BOOL allowed))completion;
 
 /**
  * Create an unowned host for a script-opened window using the engine's configuration.
@@ -64,6 +74,15 @@
 
 /** User defaults key listing the capture grants a user has approved. */
 static NSString *const kCaptureGrantsKey = @"CaWebViewCaptureGrants";
+
+/** Name an origin including any non-default port. */
+NSString *ca_wk_origin_text(WKSecurityOrigin *origin);
+
+/** Whether the user has approved entry under the user defaults key. */
+BOOL ca_wk_has_grant(NSString *key, NSString *entry);
+
+/** Remember the user's approval of entry under the user defaults key. */
+void ca_wk_add_grant(NSString *key, NSString *entry);
 
 /** Resolve the host behind an opaque native handle. */
 static inline CaWebKitHost *ca_wk_host(const Ca_WebViewNative *native)

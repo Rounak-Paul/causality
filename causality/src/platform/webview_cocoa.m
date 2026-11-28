@@ -135,6 +135,7 @@ static const unsigned short kHostKeyCodeF9 = 101;
 {
     CaWebViewHost *popup = [CaWebViewHost new];
     popup.documentScript = self.documentScript;
+    popup.isolatedScript = self.isolatedScript;
     popup.devtools = self.devtools;
     [popup installScriptsOn:configuration];
     if (![popup attachToWindow:self.window configuration:configuration description:NULL])
@@ -267,11 +268,15 @@ completionHandler:(void (^)(NSString *))handler
     }];
 }
 
-/** Name an origin including any non-default port. */
-static NSString *origin_text(WKSecurityOrigin *origin)
+- (void)askUser:(NSString *)question frame:(WKFrameInfo *)frame completion:(void (^)(BOOL))completion
 {
-    NSString *text = [NSString stringWithFormat:@"%@://%@", origin.protocol, origin.host];
-    return origin.port ? [text stringByAppendingFormat:@":%ld", (long)origin.port] : text;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = question;
+    [alert addButtonWithTitle:@"Allow"];
+    [alert addButtonWithTitle:@"Don\u2019t Allow"];
+    [self presentAlert:alert frame:frame completion:^(NSModalResponse response) {
+        completion(response == NSAlertFirstButtonReturn);
+    }];
 }
 
 /*
@@ -286,26 +291,17 @@ decisionHandler:(void (^)(WKPermissionDecision))handler API_AVAILABLE(macos(12.0
 {
     NSString *device = type == WKMediaCaptureTypeCamera ? @"camera"
         : type == WKMediaCaptureTypeMicrophone ? @"microphone" : @"camera and microphone";
-    NSString *grant = [NSString stringWithFormat:@"%@ %@ %@", origin_text(origin),
+    NSString *grant = [NSString stringWithFormat:@"%@ %@ %@", ca_wk_origin_text(origin),
                        webView.URL.host ?: @"", device];
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    if ([[defaults stringArrayForKey:kCaptureGrantsKey] containsObject:grant]) {
+    if (ca_wk_has_grant(kCaptureGrantsKey, grant)) {
         handler(WKPermissionDecisionGrant);
         return;
     }
-    NSAlert *alert = [NSAlert new];
-    alert.messageText = [NSString stringWithFormat:@"Allow \u201c%@\u201d to use your %@?",
-                         origin.host, device];
-    [alert addButtonWithTitle:@"Allow"];
-    [alert addButtonWithTitle:@"Don\u2019t Allow"];
-    [self presentAlert:alert frame:frame completion:^(NSModalResponse response) {
-        if (response != NSAlertFirstButtonReturn) {
-            handler(WKPermissionDecisionDeny);
-            return;
-        }
-        NSArray<NSString *> *granted = [defaults stringArrayForKey:kCaptureGrantsKey] ?: @[];
-        [defaults setObject:[granted arrayByAddingObject:grant] forKey:kCaptureGrantsKey];
-        handler(WKPermissionDecisionGrant);
+    NSString *question = [NSString stringWithFormat:@"Allow \u201c%@\u201d to use your %@?",
+                          origin.host, device];
+    [self askUser:question frame:frame completion:^(BOOL allowed) {
+        if (allowed) ca_wk_add_grant(kCaptureGrantsKey, grant);
+        handler(allowed ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
     }];
 }
 

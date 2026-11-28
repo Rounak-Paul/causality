@@ -1393,6 +1393,21 @@ static void swapchain_abandon_frame(Ca_Instance *inst, Ca_Window *win,
         fprintf(stderr, "[vk] swapchain recreation after abandoned frame failed\n");
 }
 
+/* Frames run on the thread that serves input and native web views, so a stalled GPU or
+   presentation engine must not block it indefinitely. */
+#define CA_FRAME_WAIT_NS       250000000ull
+#define CA_FRAME_RETRY_SECONDS 0.05
+
+/* Gives up on a frame that nothing has been consumed for, and schedules another attempt.
+
+   inst  Owning instance.
+   win   Window whose frame is still owed. */
+static void swapchain_postpone_frame(Ca_Instance *inst, Ca_Window *win)
+{
+    win->needs_render = true;
+    ca_instance_request_frame_after(inst, CA_FRAME_RETRY_SECONDS);
+}
+
 void ca_swapchain_frame(Ca_Instance *inst, Ca_Window *win)
 {
     if (inst->renderer_failed) return;
@@ -1401,9 +1416,14 @@ void ca_swapchain_frame(Ca_Instance *inst, Ca_Window *win)
 
     ca_profile_begin(inst, "Platform Swapchain Fence");
     double timing_start = ca_platform_time();
-    VkResult fence_result = vkWaitForFences(inst->vk_device, 1, &f->in_flight, VK_TRUE, UINT64_MAX);
+    VkResult fence_result = vkWaitForFences(inst->vk_device, 1, &f->in_flight, VK_TRUE,
+                                            CA_FRAME_WAIT_NS);
     inst->frame_timing.swapchain_fence_ms += (ca_platform_time() - timing_start) * 1000.0;
     ca_profile_end(inst, "Platform Swapchain Fence");
+    if (fence_result == VK_TIMEOUT) {
+        swapchain_postpone_frame(inst, win);
+        return;
+    }
     if (fence_result != VK_SUCCESS) {
         fprintf(stderr, "[vk] swapchain fence failed: %d\n", fence_result);
         inst->renderer_failed = true;
@@ -1432,11 +1452,15 @@ void ca_swapchain_frame(Ca_Instance *inst, Ca_Window *win)
     ca_profile_begin(inst, "Platform Swapchain Acquire");
     timing_start = ca_platform_time();
     VkResult result = vkAcquireNextImageKHR(
-        inst->vk_device, sc->swapchain, UINT64_MAX,
+        inst->vk_device, sc->swapchain, CA_FRAME_WAIT_NS,
         f->image_available, VK_NULL_HANDLE, &image_index);
     inst->frame_timing.swapchain_acquire_ms += (ca_platform_time() - timing_start) * 1000.0;
     ca_profile_end(inst, "Platform Swapchain Acquire");
 
+    if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+        swapchain_postpone_frame(inst, win);
+        return;
+    }
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         int w, h;
         ca_platform_framebuffer_size(win, &w, &h);

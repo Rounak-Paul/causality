@@ -19,6 +19,10 @@ Platform-native web engine hosted as a child view over a layout node, like Tauri
 - JS dialogs (alert/confirm/prompt) and `<input type=file>` use sheets on the host window. Dialogs queue while the page is hidden (`DIALOG_PENDING`), name the requesting host, and answer as cancelled on teardown.
 - `window.open`/`target=_blank` → `NEW_WINDOW`. WKWebView on macOS creates the page and passes it as `event->popup`; adopt it with `Ca_WebViewDesc.popup` or `ca_webview_popup_discard`. Other backends pass NULL and stub `ca_webview_native_adopt`. `window.close()` → `CLOSE_REQUESTED`.
 - Camera/microphone: `webview_cocoa.m` prompts once per (requesting origin, page host, device) and persists approvals in user defaults; `ca_webview_forget_permissions` clears them. The app must be a bundle with usage descriptions. `Ca_WebViewDesc.application_name` appends user agent tokens (popups inherit).
+- Isolated script (`desc.isolated_script`, world "causality", main frame): `ISOLATED_MESSAGE` carries the sender origin; reply with `ca_webview_post_isolated_message`.
+- Notifications: injected `Notification` in all secure frames, reply handler `causalityNotify`, grants in user defaults; `NOTIFICATION` event and `ca_webview_notification_clicked`. No service worker push.
+- History: `ca_webview_save_state`/`restore_state` wrap `interactionState` (macOS 12+).
+- `swapchain.c` bounds fence/acquire waits to 250 ms and retries the frame.
 - Links WebKit cannot load → cancelled, `EXTERNAL_URL` when user-activated. Attachments, unshowable types and `download` links save to ~/Downloads with quarantine (`CaWebViewDownload`, outlives its view) → `DOWNLOAD_*` events (WKWebView only).
 
 - Host keys: a local NSEvent monitor forwards F9 (debug overlay) from a focused web view to the GLFW content view, otherwise WebKit swallows it. While `window->debug_overlay` is on, web views are hidden (the overlay is Vulkan-drawn beneath them) and focus returns to the content view. `ca_window_input_key` wakes the idle loop on F9.

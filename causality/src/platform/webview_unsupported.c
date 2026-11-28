@@ -20,6 +20,35 @@ Ca_WebViewNative *ca_webview_native_create(Ca_Window *window, Ca_WebView *owner,
     return NULL;
 }
 
+bool ca_webview_native_eval_isolated(Ca_WebViewNative *native, const char *script)
+{
+    (void)native;
+    (void)script;
+    return false;
+}
+
+size_t ca_webview_native_save_state(const Ca_WebViewNative *native, void *buffer, size_t capacity)
+{
+    (void)native;
+    (void)buffer;
+    (void)capacity;
+    return 0;
+}
+
+bool ca_webview_native_restore_state(Ca_WebViewNative *native, const void *state, size_t size)
+{
+    (void)native;
+    (void)state;
+    (void)size;
+    return false;
+}
+
+void ca_webview_native_notification_clicked(Ca_WebViewNative *native, uint64_t id)
+{
+    (void)native;
+    (void)id;
+}
+
 void ca_webview_native_forget_permissions(void)
 {
 }

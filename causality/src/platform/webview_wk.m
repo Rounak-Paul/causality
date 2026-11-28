@@ -19,6 +19,69 @@ static NSString *const kBridgeScript =
      "postMessage:function(m){window.webkit.messageHandlers.causality.postMessage("
      "typeof m==='string'?m:JSON.stringify(m));}}),configurable:false});";
 
+static NSString *const kNotifyName = @"causalityNotify";
+static NSString *const kWorldName = @"causality";
+static NSString *const kNotificationGrantsKey = @"CaWebViewNotificationGrants";
+static const NSUInteger kNotificationHistory = 100;
+static const NSUInteger kNotificationTextMax = 512;
+
+/* The web Notification interface. %@ is a JSON array of origins already permitted; it is
+   consulted before any page script runs and never exposed to the page. */
+static NSString *const kNotifyScript =
+    @"(function(granted){"
+     "var port=window.webkit&&window.webkit.messageHandlers.causalityNotify;"
+     "if(!window.isSecureContext||!port)return;"
+     "var state=granted.indexOf(location.origin)<0?'default':'granted';"
+     "var live=new Map(),count=0,session=Math.random().toString(36).slice(2);"
+     "function fire(n,type){var e=new Event(type);n.dispatchEvent(e);"
+     "if(typeof n['on'+type]==='function')n['on'+type].call(n,e);}"
+     "class Notification extends EventTarget{"
+     "constructor(title,options){if(!arguments.length)throw new TypeError('A title is required.');"
+     "super();options=options||{};this.title=String(title);this.body=String(options.body||'');"
+     "this.tag=String(options.tag||'');this.icon=String(options.icon||'');"
+     "this.data=options.data===undefined?null:options.data;"
+     "this.onclick=this.onshow=this.onerror=this.onclose=null;"
+     "var self=this,id=session+':'+(++count);this._id=id;live.set(id,this);"
+     "if(live.size>50)live.delete(live.keys().next().value);"
+     "port.postMessage({type:'show',id:id,title:this.title,body:this.body})"
+     ".then(function(shown){fire(self,shown?'show':'error');});}"
+     "close(){if(live.delete(this._id))fire(this,'close');}"
+     "static get permission(){return state;}"
+     "static get maxActions(){return 0;}"
+     "static requestPermission(callback){return port.postMessage({type:'request'})"
+     ".then(function(value){state=value;if(callback)callback(value);return value;});}}"
+     "Object.defineProperty(window,'Notification',{value:Notification,writable:true,configurable:true});"
+     "Object.defineProperty(window,'__causalityNotificationClick',{value:function(id){"
+     "var n=live.get(id);if(n){window.focus();fire(n,'click');}}});"
+     "if(window.ServiceWorkerRegistration)ServiceWorkerRegistration.prototype.showNotification="
+     "function(title,options){if(state!=='granted')"
+     "return Promise.reject(new TypeError('Notifications are not permitted.'));"
+     "new Notification(title,options);return Promise.resolve();};"
+     "})(%@);";
+
+/* Advances whenever grants change, so pages rebuild their notification script. */
+static NSUInteger grant_generation = 1;
+
+NSString *ca_wk_origin_text(WKSecurityOrigin *origin)
+{
+    NSString *text = [NSString stringWithFormat:@"%@://%@", origin.protocol, origin.host];
+    return origin.port ? [text stringByAppendingFormat:@":%ld", (long)origin.port] : text;
+}
+
+BOOL ca_wk_has_grant(NSString *key, NSString *entry)
+{
+    return [[[NSUserDefaults standardUserDefaults] stringArrayForKey:key] containsObject:entry];
+}
+
+void ca_wk_add_grant(NSString *key, NSString *entry)
+{
+    if (ca_wk_has_grant(key, entry)) return;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSArray<NSString *> *granted = [defaults stringArrayForKey:key] ?: @[];
+    [defaults setObject:[granted arrayByAddingObject:entry] forKey:key];
+    ++grant_generation;
+}
+
 static void *const kObserverContext = (void *)&kObserverContext;
 
 /* WebKit's legacy code for a navigation replaced by a policy decision, such as a download. */
@@ -32,6 +95,36 @@ static const NSInteger kFrameLoadInterrupted = 102;
     if (!host || !message.frameInfo.isMainFrame || ![message.body isKindOfClass:[NSString class]])
         return;
     [host publish:CA_WEBVIEW_EVENT_MESSAGE detail:message.body];
+}
+@end
+
+/** Receives isolated script messages and notification requests without retaining the host. */
+API_AVAILABLE(macos(11.0), ios(14.0))
+@interface CaWebViewServiceProxy : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
+@property (nonatomic, weak) CaWebKitHost *host;
+@end
+
+@interface CaWebKitHost ()
+- (void)publishIsolated:(NSString *)message origin:(NSString *)origin;
+- (void)handleNotification:(WKScriptMessage *)message reply:(void (^)(id, NSString *))reply;
+@end
+
+@implementation CaWebViewServiceProxy
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+{
+    if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:[NSString class]]) return;
+    [self.host publishIsolated:message.body
+                        origin:ca_wk_origin_text(message.frameInfo.securityOrigin)];
+}
+
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply
+{
+    CaWebKitHost *host = self.host;
+    if (host) [host handleNotification:message reply:reply];
+    else reply(nil, @"The page is closing.");
 }
 @end
 
@@ -138,6 +231,8 @@ decideDestinationUsingResponse:(NSURLResponse *)response
 {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     self.documentScript = desc->init_script ? [NSString stringWithUTF8String:desc->init_script] : nil;
+    self.isolatedScript = desc->isolated_script
+        ? [NSString stringWithUTF8String:desc->isolated_script] : nil;
     self.devtools = desc->devtools;
     NSString *application = desc->application_name
         ? [NSString stringWithUTF8String:desc->application_name] : nil;
@@ -155,18 +250,152 @@ decideDestinationUsingResponse:(NSURLResponse *)response
     CaWebViewMessageProxy *proxy = [CaWebViewMessageProxy new];
     proxy.host = self;
     [controller addScriptMessageHandler:proxy name:kBridgeName];
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        CaWebViewServiceProxy *service = [CaWebViewServiceProxy new];
+        service.host = self;
+        [controller addScriptMessageHandlerWithReply:service
+                                        contentWorld:WKContentWorld.pageWorld name:kNotifyName];
+        if (self.isolatedScript)
+            [controller addScriptMessageHandler:service
+                                   contentWorld:[WKContentWorld worldWithName:kWorldName]
+                                           name:kBridgeName];
+    }
+    config.userContentController = controller;
+    self.controller = controller;
+    self.proxy = proxy;
+    self.notifications = [NSMutableDictionary dictionary];
+    [self addUserScripts];
+}
+
+/** Install every document-start script, reflecting the current notification grants. */
+- (void)addUserScripts
+{
+    WKUserContentController *controller = self.controller;
+    self.scriptGeneration = grant_generation;
     [controller addUserScript:[[WKUserScript alloc]
         initWithSource:kBridgeScript
          injectionTime:WKUserScriptInjectionTimeAtDocumentStart
       forMainFrameOnly:YES]];
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        NSArray *granted = [[NSUserDefaults standardUserDefaults]
+            stringArrayForKey:kNotificationGrantsKey] ?: @[];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:granted options:0 error:nil];
+        NSString *list = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                              : @"[]";
+        [controller addUserScript:[[WKUserScript alloc]
+            initWithSource:[NSString stringWithFormat:kNotifyScript, list]
+             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+          forMainFrameOnly:NO]];
+        if (self.isolatedScript)
+            [controller addUserScript:[[WKUserScript alloc]
+                initWithSource:self.isolatedScript
+                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+              forMainFrameOnly:YES
+                inContentWorld:[WKContentWorld worldWithName:kWorldName]]];
+    }
     if (self.documentScript)
         [controller addUserScript:[[WKUserScript alloc]
             initWithSource:self.documentScript
              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
           forMainFrameOnly:NO]];
-    config.userContentController = controller;
-    self.controller = controller;
-    self.proxy = proxy;
+}
+
+/** Rebuild the user scripts when grants have changed since they were installed. */
+- (void)refreshUserScripts
+{
+    if (self.scriptGeneration == grant_generation) return;
+    [self.controller removeAllUserScripts];
+    [self addUserScripts];
+}
+
+- (void)askUser:(NSString *)question frame:(WKFrameInfo *)frame completion:(void (^)(BOOL))completion
+{
+    completion(NO);
+}
+
+/** Forward an isolated script message with the sender's origin. */
+- (void)publishIsolated:(NSString *)message origin:(NSString *)origin
+{
+    CaWebKitHost *guard __attribute__((objc_precise_lifetime)) = self;
+    (void)guard;
+    if (!self.owner) return;
+    Ca_WebViewState state = [self state];
+    ca_webview_host_isolated_message(self.owner, &state, origin.UTF8String, message.UTF8String);
+}
+
+/** Origins the user has refused since launch; they are not asked again until the next one. */
++ (NSMutableSet<NSString *> *)refusedNotifications
+{
+    static NSMutableSet<NSString *> *refused;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ refused = [NSMutableSet set]; });
+    return refused;
+}
+
+/** Answer a page's permission request or forward its notification. reply runs exactly once. */
+- (void)handleNotification:(WKScriptMessage *)message
+                     reply:(void (^)(id, NSString *))reply API_AVAILABLE(macos(11.0), ios(14.0))
+{
+    NSDictionary *body = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
+    NSString *type = body[@"type"];
+    WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
+    NSString *site = ca_wk_origin_text(origin);
+    BOOL secure = [origin.protocol isEqualToString:@"https"] ||
+        [@[@"localhost", @"127.0.0.1", @"::1"] containsObject:origin.host];
+    BOOL granted = secure && ca_wk_has_grant(kNotificationGrantsKey, site);
+
+    if ([type isEqual:@"request"]) {
+        if (granted) {
+            reply(@"granted", nil);
+        } else if (!secure || [[CaWebKitHost refusedNotifications] containsObject:site]) {
+            reply(@"denied", nil);
+        } else {
+            NSString *question = [NSString stringWithFormat:
+                @"Allow \u201c%@\u201d to send you notifications?", origin.host];
+            [self askUser:question frame:message.frameInfo completion:^(BOOL allowed) {
+                if (allowed) {
+                    ca_wk_add_grant(kNotificationGrantsKey, site);
+                    [self refreshUserScripts];
+                } else if (!self.tornDown) {
+                    [[CaWebKitHost refusedNotifications] addObject:site];
+                }
+                reply(allowed ? @"granted" : @"denied", nil);
+            }];
+        }
+        return;
+    }
+
+    NSString *identifier = body[@"id"];
+    NSString *title = body[@"title"];
+    NSString *text = body[@"body"];
+    if (![type isEqual:@"show"] || !granted || !self.owner ||
+        ![identifier isKindOfClass:NSString.class] || ![title isKindOfClass:NSString.class] ||
+        ![text isKindOfClass:NSString.class]) {
+        reply(@NO, nil);
+        return;
+    }
+    static uint64_t next;
+    uint64_t number = ++next;
+    self.notifications[@(number)] = @[message.frameInfo, identifier];
+    if (self.notifications.count > kNotificationHistory) {
+        NSArray<NSNumber *> *oldest = [self.notifications.allKeys
+            sortedArrayUsingSelector:@selector(compare:)];
+        [self.notifications removeObjectForKey:oldest.firstObject];
+    }
+    if (title.length > kNotificationTextMax)
+        title = [title substringWithRange:
+            [title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, kNotificationTextMax)]];
+    if (text.length > kNotificationTextMax)
+        text = [text substringWithRange:
+            [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, kNotificationTextMax)]];
+    reply(@YES, nil);
+    CaWebKitHost *guard __attribute__((objc_precise_lifetime)) = self;
+    (void)guard;
+    Ca_WebViewNotification notification = {
+        .id = number, .origin = site.UTF8String, .title = title.UTF8String, .body = text.UTF8String,
+    };
+    Ca_WebViewState state = [self state];
+    ca_webview_host_notification(self.owner, &state, &notification);
 }
 
 - (void)adoptPage:(WKWebView *)page description:(const Ca_WebViewDesc *)desc
@@ -252,6 +481,7 @@ decideDestinationUsingResponse:(NSURLResponse *)response
     self.page.UIDelegate = nil;
     [self.page stopLoading];
     [self.controller removeScriptMessageHandlerForName:kBridgeName];
+    if (@available(macOS 11.0, iOS 14.0, *)) [self.controller removeAllScriptMessageHandlers];
     [self.controller removeAllUserScripts];
     self.proxy.host = nil;
 }
@@ -285,6 +515,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))handler
             return;
         }
     }
+    if (action.targetFrame.isMainFrame) [self refreshUserScripts];
     if (!self.owner || !action.targetFrame.isMainFrame) {
         handler(WKNavigationActionPolicyAllow);
         return;
@@ -418,7 +649,61 @@ void ca_webview_native_destroy(Ca_WebViewNative *native)
 
 void ca_webview_native_forget_permissions(void)
 {
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kCaptureGrantsKey];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults removeObjectForKey:kCaptureGrantsKey];
+    [defaults removeObjectForKey:kNotificationGrantsKey];
+    [[CaWebKitHost refusedNotifications] removeAllObjects];
+    ++grant_generation;
+}
+
+bool ca_webview_native_eval_isolated(Ca_WebViewNative *native, const char *script)
+{
+    CaWebKitHost *host = ca_wk_host(native);
+    NSString *source = [NSString stringWithUTF8String:script];
+    if (!source || !host.isolatedScript) return false;
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        [host.page evaluateJavaScript:source inFrame:nil
+                       inContentWorld:[WKContentWorld worldWithName:kWorldName]
+                    completionHandler:nil];
+        return true;
+    }
+    return false;
+}
+
+size_t ca_webview_native_save_state(const Ca_WebViewNative *native, void *buffer, size_t capacity)
+{
+    if (@available(macOS 12.0, iOS 15.0, *)) {
+        id state = ca_wk_host(native).page.interactionState;
+        if (![state isKindOfClass:NSData.class]) return 0;
+        NSData *data = state;
+        if (buffer && capacity >= data.length) memcpy(buffer, data.bytes, data.length);
+        return data.length;
+    }
+    return 0;
+}
+
+bool ca_webview_native_restore_state(Ca_WebViewNative *native, const void *state, size_t size)
+{
+    if (@available(macOS 12.0, iOS 15.0, *)) {
+        WKWebView *page = ca_wk_host(native).page;
+        page.interactionState = [NSData dataWithBytes:state length:size];
+        return page.backForwardList.currentItem != nil;
+    }
+    return false;
+}
+
+void ca_webview_native_notification_clicked(Ca_WebViewNative *native, uint64_t id)
+{
+    CaWebKitHost *host = ca_wk_host(native);
+    NSArray *record = host.notifications[@(id)];
+    if (!record) return;
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        [host.page callAsyncJavaScript:@"window.__causalityNotificationClick?.(id);"
+                             arguments:@{@"id": record[1]}
+                               inFrame:record[0]
+                        inContentWorld:WKContentWorld.pageWorld
+                     completionHandler:nil];
+    }
 }
 
 bool ca_webview_native_adopt(Ca_WebViewNative *native, Ca_Window *window, Ca_WebView *owner)

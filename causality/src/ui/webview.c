@@ -261,10 +261,17 @@ void ca_webview_host_state(Ca_WebView *owner, const Ca_WebViewState *state)
     owner->can_go_forward = state->can_go_forward;
 }
 
+/** Event fields that only some event types carry. */
+typedef struct {
+    Ca_WebViewPopup *popup;
+    const char *origin;
+    const Ca_WebViewNotification *notification;
+} EventPayload;
+
 /** Record state and deliver one event. Returns false when no callback received it. */
 static bool dispatch_event(Ca_WebView *owner, Ca_WebViewEventType type,
                            const Ca_WebViewState *state, const char *detail,
-                           Ca_WebViewPopup *popup)
+                           EventPayload payload)
 {
     if (!owner || owner->release_pending) return false;
     ca_webview_host_state(owner, state);
@@ -279,7 +286,9 @@ static bool dispatch_event(Ca_WebView *owner, Ca_WebViewEventType type,
             .loading        = owner->loading,
             .can_go_back    = owner->can_go_back,
             .can_go_forward = owner->can_go_forward,
-            .popup          = popup,
+            .popup          = payload.popup,
+            .origin         = text_or_empty(payload.origin),
+            .notification   = payload.notification,
         };
         dispatch_begin(owner);
         owner->on_event(owner, &event, owner->user_data);
@@ -292,15 +301,29 @@ static bool dispatch_event(Ca_WebView *owner, Ca_WebViewEventType type,
 void ca_webview_host_event(Ca_WebView *owner, Ca_WebViewEventType type,
                            const Ca_WebViewState *state, const char *detail)
 {
-    dispatch_event(owner, type, state, detail, NULL);
+    dispatch_event(owner, type, state, detail, (EventPayload){0});
 }
 
 void ca_webview_host_new_window(Ca_WebView *owner, const Ca_WebViewState *state, const char *url,
                                 Ca_WebViewNative *popup)
 {
     if (!dispatch_event(owner, CA_WEBVIEW_EVENT_NEW_WINDOW, state, url,
-                        (Ca_WebViewPopup *)popup))
+                        (EventPayload){.popup = (Ca_WebViewPopup *)popup}))
         ca_webview_native_destroy(popup);
+}
+
+void ca_webview_host_isolated_message(Ca_WebView *owner, const Ca_WebViewState *state,
+                                      const char *origin, const char *message)
+{
+    dispatch_event(owner, CA_WEBVIEW_EVENT_ISOLATED_MESSAGE, state, message,
+                   (EventPayload){.origin = origin});
+}
+
+void ca_webview_host_notification(Ca_WebView *owner, const Ca_WebViewState *state,
+                                  const Ca_WebViewNotification *notification)
+{
+    dispatch_event(owner, CA_WEBVIEW_EVENT_NOTIFICATION, state, NULL,
+                   (EventPayload){.notification = notification});
 }
 
 void ca_webview_forget_permissions(void)
@@ -456,26 +479,60 @@ bool ca_webview_eval(Ca_WebView *view, const char *script,
            ca_webview_native_eval(view->native, script, on_result, user_data);
 }
 
+/**
+ * Build prefix, message as a string literal, then suffix into one script.
+ * Returns NULL when out of memory; the caller frees the result.
+ */
+static char *message_script(const char *prefix, const char *message, const char *suffix)
+{
+    size_t prefix_length = strlen(prefix);
+    size_t suffix_length = strlen(suffix);
+    size_t length = strlen(message);
+    if (length > (SIZE_MAX - prefix_length - suffix_length - 3u) / 6u) return NULL;
+    char *script = CA_MALLOC(prefix_length + suffix_length + 3u + length * 6u);
+    if (!script) return NULL;
+
+    memcpy(script, prefix, prefix_length);
+    char *out = append_js_literal(script + prefix_length, message);
+    memcpy(out, suffix, suffix_length + 1u);
+    return script;
+}
+
 bool ca_webview_post_message(Ca_WebView *view, const char *message)
 {
-    static const char prefix[] = "window.dispatchEvent(new CustomEvent('causality',{detail:";
-    static const char suffix[] = "}));";
     if (!view || !view->native || !message) return false;
-
-    size_t length = strlen(message);
-    if (length > (SIZE_MAX - sizeof(prefix) - sizeof(suffix) - 2u) / 6u) return false;
-    size_t capacity = sizeof(prefix) + sizeof(suffix) + 2u + length * 6u;
-    char *script = CA_MALLOC(capacity);
-    if (!script) return false;
-
-    char *out = script;
-    memcpy(out, prefix, sizeof(prefix) - 1u);
-    out += sizeof(prefix) - 1u;
-    out = append_js_literal(out, message);
-    memcpy(out, suffix, sizeof(suffix));
-    bool queued = ca_webview_native_eval(view->native, script, NULL, NULL);
+    char *script = message_script("window.dispatchEvent(new CustomEvent('causality',{detail:",
+                                  message, "}));");
+    bool queued = script && ca_webview_native_eval(view->native, script, NULL, NULL);
     CA_FREE(script);
     return queued;
+}
+
+bool ca_webview_post_isolated_message(Ca_WebView *view, const char *message)
+{
+    if (!view || !view->native || !message) return false;
+    char *script = message_script("typeof causalityReceive==='function'&&causalityReceive(",
+                                  message, ");");
+    bool queued = script && ca_webview_native_eval_isolated(view->native, script);
+    CA_FREE(script);
+    return queued;
+}
+
+size_t ca_webview_save_state(const Ca_WebView *view, void *buffer, size_t capacity)
+{
+    return view && view->native
+        ? ca_webview_native_save_state(view->native, buffer, buffer ? capacity : 0u) : 0u;
+}
+
+bool ca_webview_restore_state(Ca_WebView *view, const void *state, size_t size)
+{
+    return view && view->native && state && size &&
+           ca_webview_native_restore_state(view->native, state, size);
+}
+
+void ca_webview_notification_clicked(Ca_WebView *view, uint64_t id)
+{
+    if (view && view->native) ca_webview_native_notification_clicked(view->native, id);
 }
 
 void ca_webview_set_zoom(Ca_WebView *view, double factor)

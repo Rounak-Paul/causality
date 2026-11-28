@@ -48,6 +48,8 @@ typedef struct {
     Ca_Signal *show_popup;
     Ca_WebView *popup_view;
     int  popup_closes;
+    int  isolated;
+    char isolated_message[128];
     int  started;
     char last_message[512];
     char title[64];
@@ -89,11 +91,19 @@ static void on_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *data)
         break;
     case CA_WEBVIEW_EVENT_CLOSE_REQUESTED: probe->closes++; break;
     case CA_WEBVIEW_EVENT_DIALOG_PENDING: probe->pending_dialogs++; break;
+    case CA_WEBVIEW_EVENT_ISOLATED_MESSAGE:
+        probe->isolated++;
+        snprintf(probe->isolated_message, sizeof probe->isolated_message, "%s", event->detail);
+        break;
     case CA_WEBVIEW_EVENT_PROCESS_TERMINATED: probe->terminated++; break;
     default: break;
     }
     (void)view;
 }
+
+static const char *const k_isolated =
+    "globalThis.causalityReceive=function(m){"
+    "window.webkit.messageHandlers.causality.postMessage('isolated:'+m);};";
 
 /** Records a script closing the adopted popup. */
 static void on_popup_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *data)
@@ -121,6 +131,7 @@ static void build(Ca_Div *div, void *data)
     if (ca_signal_get_bool(probe->show))
         probe->view = ca_webview(&(Ca_WebViewDesc){
             .id = "web", .width = PAGE_WIDTH, .height = PAGE_HEIGHT, .html = k_page,
+            .isolated_script = k_isolated,
             .on_event = on_event, .on_navigate = on_navigate, .user_data = probe,
         });
     else
@@ -179,6 +190,7 @@ static bool echoed(const Probe *p)      { return strncmp(p->last_message, "echo:
 static bool failed_load(const Probe *p) { return p->failed >= 1; }
 static bool nav_done(const Probe *p)    { return p->finished >= 1; }
 static bool new_window(const Probe *p)  { return p->new_windows >= 1; }
+static bool isolated_arrived(const Probe *p) { return p->isolated >= 1; }
 static bool popup_closed(const Probe *p)   { return p->popup_closes >= 1; }
 static bool dialog_waiting(const Probe *p) { return p->pending_dialogs >= 1; }
 
@@ -317,6 +329,52 @@ static bool test_hidden_dialog(Ca_Instance *instance, Ca_Window *window, Probe *
     return true;
 }
 
+/** The isolated script is reachable by the host and invisible to the page. */
+static bool test_isolated_script(Ca_Instance *instance, Probe *probe)
+{
+    probe->finished = 0;
+    CHECK(ca_webview_load_html(probe->view, k_page, NULL));
+    CHECK(pump_until(instance, nav_done, probe));
+    CHECK(eval_sync(instance, probe, "typeof causalityReceive"));
+    CHECK(probe->eval_ok && strcmp(probe->eval_json, "\"undefined\"") == 0);
+    probe->isolated = 0;
+    CHECK(ca_webview_post_isolated_message(probe->view, "a\"b\x1f" "c"));
+    CHECK(pump_until(instance, isolated_arrived, probe));
+    CHECK(strcmp(probe->isolated_message, "isolated:a\"b\x1f" "c") == 0);
+    CHECK(!ca_webview_post_isolated_message(probe->view, NULL));
+    return true;
+}
+
+/** Saved history restores the back list, and unusable input is refused. */
+static bool test_state(Ca_Instance *instance, Probe *probe)
+{
+    probe->finished = 0;
+    CHECK(ca_webview_load_url(probe->view, "data:text/html,<title>One</title>1"));
+    CHECK(pump_until(instance, nav_done, probe));
+    probe->finished = 0;
+    CHECK(ca_webview_load_url(probe->view, "data:text/html,<title>Two</title>2"));
+    CHECK(pump_until(instance, nav_done, probe));
+
+    size_t size = ca_webview_save_state(probe->view, NULL, 0);
+    CHECK(size > 0);
+    unsigned char *state = malloc(size);
+    CHECK(state && ca_webview_save_state(probe->view, state, size) == size);
+
+    ca_signal_set_bool(probe->show, false);
+    pump_frames(instance, 10);
+    ca_signal_set_bool(probe->show, true);
+    pump_frames(instance, 30);
+    bool restored = ca_webview_restore_state(probe->view, state, size);
+    free(state);
+    CHECK(restored);
+    pump_frames(instance, 100);
+    CHECK(ca_webview_can_go_back(probe->view));
+    CHECK(!ca_webview_restore_state(probe->view, NULL, 4));
+    CHECK(ca_webview_save_state(NULL, NULL, 0) == 0);
+    ca_webview_notification_clicked(probe->view, 12345);
+    return true;
+}
+
 /** The native view follows layout, clips and hides with its ancestors, and reacts to modals. */
 static bool test_geometry_and_visibility(Ca_Instance *instance, Probe *probe)
 {
@@ -443,7 +501,9 @@ int main(void)
               test_rebuild_and_removal(instance, window, &probe) &&
               test_removal_inside_callback(instance, window, &probe) &&
               test_popup(instance, window, &probe) &&
-              test_hidden_dialog(instance, window, &probe);
+              test_hidden_dialog(instance, window, &probe) &&
+              test_isolated_script(instance, &probe) &&
+              test_state(instance, &probe);
     ca_webview_popup_discard(probe.popup);
 
     ca_window_destroy(window);

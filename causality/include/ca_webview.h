@@ -68,7 +68,18 @@ typedef enum Ca_WebViewEventType {
     CA_WEBVIEW_EVENT_DOWNLOAD_STARTED,   /* detail is the destination path                 */
     CA_WEBVIEW_EVENT_DOWNLOAD_FINISHED,  /* detail is the saved file's path                */
     CA_WEBVIEW_EVENT_DOWNLOAD_FAILED,    /* detail holds the error description             */
+    CA_WEBVIEW_EVENT_ISOLATED_MESSAGE,   /* detail is a message from the isolated script,
+                                            origin names the page that sent it             */
+    CA_WEBVIEW_EVENT_NOTIFICATION,       /* a permitted site showed a web notification     */
 } Ca_WebViewEventType;
+
+/* A web notification. Strings are borrowed for the duration of the callback. */
+typedef struct Ca_WebViewNotification {
+    uint64_t    id;              /* pass to ca_webview_notification_clicked       */
+    const char *origin;          /* scheme, host and any port of the sender       */
+    const char *title;
+    const char *body;            /* "" when none                                  */
+} Ca_WebViewNotification;
 
 /* State snapshot delivered with every event. Strings are borrowed for the
  * duration of the callback; copy anything that must outlive it. */
@@ -86,6 +97,10 @@ typedef struct Ca_WebViewEvent {
      * callback owns it and must hand it to ca_webview through
      * Ca_WebViewDesc.popup or release it with ca_webview_popup_discard. */
     Ca_WebViewPopup *popup;
+    /* With CA_WEBVIEW_EVENT_ISOLATED_MESSAGE, the sender's origin; else "". */
+    const char *origin;
+    /* With CA_WEBVIEW_EVENT_NOTIFICATION, its content; else NULL. */
+    const Ca_WebViewNotification *notification;
 } Ca_WebViewEvent;
 
 /* Observes view state changes, loads, and messages posted by the page. */
@@ -113,6 +128,11 @@ typedef struct Ca_WebViewDesc {
     const char          *application_name; /* product tokens appended to the default user
                                               agent (optional, WKWebView only)               */
     const char          *init_script;    /* JavaScript run at document start in every frame  */
+    /* JavaScript run at main-frame document start in a world the page cannot see or
+     * call. It sends strings with window.webkit.messageHandlers.causality.postMessage
+     * and receives ca_webview_post_isolated_message through a global
+     * causalityReceive(message) function it defines. Optional, WKWebView only. */
+    const char          *isolated_script;
     Ca_WebViewEventFn    on_event;       /* optional                                         */
     Ca_WebViewNavigateFn on_navigate;    /* optional; null allows every navigation           */
     void                *user_data;      /* passed to every callback                         */
@@ -136,9 +156,9 @@ CA_API bool ca_webview_supported(void);
  */
 CA_API Ca_WebView *ca_webview(const Ca_WebViewDesc *desc);
 
-/* Forget the camera and microphone access the user has granted to sites, so
- * each is asked again. Grants are remembered on WKWebView; elsewhere the engine
- * owns them and this does nothing. */
+/* Forget the camera, microphone and notification access the user has granted to
+ * sites, so each is asked again. Grants are remembered on WKWebView; elsewhere the
+ * engine owns them and this does nothing. */
 CA_API void ca_webview_forget_permissions(void);
 
 /* Close a script-opened page that will not be shown. NULL is ignored. */
@@ -181,6 +201,26 @@ CA_API bool ca_webview_eval(Ca_WebView *view, const char *script,
 
 /* Deliver message to the page as a "causality" CustomEvent on window. */
 CA_API bool ca_webview_post_message(Ca_WebView *view, const char *message);
+
+/* Call causalityReceive(message) in the isolated script's world. Returns false
+ * when it could not be submitted or the engine has no isolated script support. */
+CA_API bool ca_webview_post_isolated_message(Ca_WebView *view, const char *message);
+
+/*
+ * Serialize the page's back and forward history for ca_webview_restore_state.
+ *
+ * buffer    Receives the state when capacity is large enough; may be NULL.
+ * capacity  Size of buffer in bytes.
+ * Returns   The state's size in bytes, or 0 when the engine cannot provide it.
+ */
+CA_API size_t ca_webview_save_state(const Ca_WebView *view, void *buffer, size_t capacity);
+
+/* Restore saved history and load its current entry. Returns false, leaving the view
+ * to be loaded normally, when the state is unusable or unsupported (WKWebView only). */
+CA_API bool ca_webview_restore_state(Ca_WebView *view, const void *state, size_t size);
+
+/* Tell the page that the user activated one of its notifications. */
+CA_API void ca_webview_notification_clicked(Ca_WebView *view, uint64_t id);
 
 /* Page zoom factor; clamped to [0.25, 5]. */
 CA_API void ca_webview_set_zoom(Ca_WebView *view, double factor);
