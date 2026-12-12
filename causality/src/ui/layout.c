@@ -78,6 +78,7 @@ static float measure_wrapped_text_height(Ca_Node *node)
     int line_count = 1;
     const char *p = txt;
     while (*p) {
+        const char *word_start = p;
         float word_w = 0.0f;
         while (*p && *p != ' ' && *p != '\n') {
             uint32_t cp = ca_utf8_decode(&p);
@@ -85,7 +86,20 @@ static float measure_wrapped_text_height(Ca_Node *node)
         }
         float space_adv = glyph_adv(tier, ' ', cs, desired_size);
         float with_space = (cur_line_w > 0.0f) ? cur_line_w + space_adv + word_w : word_w;
-        if (cur_line_w > 0.0f && with_space > max_w) {
+        if (word_w > max_w) {
+            /* A word wider than a line starts its own line and breaks
+               between glyphs, matching paint_text_wrapped(). */
+            if (cur_line_w > 0.0f) line_count++;
+            cur_line_w = 0.0f;
+            for (const char *q = word_start; q < p;) {
+                float adv = glyph_adv(tier, ca_utf8_decode(&q), cs, desired_size);
+                if (cur_line_w > 0.0f && cur_line_w + adv > max_w) {
+                    line_count++;
+                    cur_line_w = 0.0f;
+                }
+                cur_line_w += adv;
+            }
+        } else if (cur_line_w > 0.0f && with_space > max_w) {
             line_count++;
             cur_line_w = word_w;
         } else {
@@ -251,7 +265,8 @@ static float content_size(Ca_Node *node, bool want_height)
     /* For a wrapping row container, asking for height requires simulating
        line breaks to find how many lines there are. */
     if (do_wrap && is_row && want_height) {
-        float avail_w = node->desc.width;
+        /* A percentage width is relative to the parent, so use the last laid-out width. */
+        float avail_w = node->desc.width_pct ? node->w : node->desc.width;
         if (avail_w <= 0.0f) avail_w = 9999.0f; /* will be constrained by parent later */
         float inner_w = avail_w - node->desc.padding_left - node->desc.padding_right;
         if (inner_w < 0.0f) inner_w = 0.0f;
@@ -287,7 +302,7 @@ static float content_size(Ca_Node *node, bool want_height)
 
     /* For a wrapping column container, asking for width: similar logic */
     if (do_wrap && !is_row && !want_height) {
-        float avail_h = node->desc.height;
+        float avail_h = node->desc.height_pct ? node->h : node->desc.height;
         if (avail_h <= 0.0f) avail_h = 9999.0f;
         float inner_h = avail_h - node->desc.padding_top - node->desc.padding_bottom;
         if (inner_h < 0.0f) inner_h = 0.0f;
@@ -641,6 +656,11 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
             float nat = content_size(child, !is_row);
             child_hypo_main[i] = nat > 0.0f ? nat : 0.0f;
         }
+        /* The hypothetical size is clamped by max-width/max-height, so
+           grow and shrink distribute only space the child can use. */
+        float max_main = is_row ? child->desc.max_w : child->desc.max_h;
+        if (max_main > 0.0f && child_hypo_main[i] > max_main)
+            child_hypo_main[i] = max_main;
         /* Include margins in the hypothetical space consumption */
         child_hypo_main[i] += child_margin_before[i] + child_margin_after[i];
     }
@@ -806,6 +826,11 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
                 }
             }
 
+            /* Clamp the cross size by max-width/max-height before alignment,
+               so a capped child is centered or end-aligned by its real size. */
+            float max_cross = is_row ? child->desc.max_h : child->desc.max_w;
+            if (max_cross > 0.0f && cc > max_cross) cc = max_cross;
+
             cm_arr[i] = cm;
             cc_arr[i] = cc;
             total_main_used += cm;
@@ -840,6 +865,7 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
 
         /* Position children in this line */
         float main_cursor = jc_offset;
+        float line_used_cross = line_avail_cross;
 
         vis_in_line = 0;
         for (uint32_t i = line_child_start; i < node->child_count && vis_in_line < ln->count; ++i) {
@@ -906,7 +932,9 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
                This is critical: if the child grew (e.g. flex-wrap creating
                multiple lines), we must respect its real size, not the
                hypothetical pre-computed size. */
-            float actual_cross = cross_cursor + cross_offset + (is_row ? child->h : child->w) + mc1;
+            float child_cross = cross_offset + (is_row ? child->h : child->w) + mc1;
+            if (child_cross > line_used_cross) line_used_cross = child_cross;
+            float actual_cross = cross_cursor + child_cross;
             if (actual_cross > max_cross_extent) max_cross_extent = actual_cross;
             float actual_main = is_row ? child->w : child->h;
             float end = main_cursor + mb + actual_main + ma;
@@ -915,7 +943,9 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
             vis_in_line++;
         }
 
-        cross_cursor += line_avail_cross + cross_gap;
+        /* A wrapped line grows to its tallest child, e.g. a label that
+           wrapped once its final width was known, so lines never overlap. */
+        cross_cursor += (do_wrap ? line_used_cross : line_avail_cross) + cross_gap;
         float cross_end = cross_cursor - cross_gap;
         if (cross_end > max_cross_extent) max_cross_extent = cross_end;
     }

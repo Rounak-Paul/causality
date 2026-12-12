@@ -133,6 +133,47 @@ static void finalize_line(Ca_InlineLayout *layout, const PendingLine *pl,
     }
 }
 
+/* Closes the current line and starts an empty one below it. */
+static void break_line(Ca_InlineLayout *layout, PendingLine *pl, float *line_top_y,
+                       uint32_t *line_index, float *cursor_x, bool *line_has_content)
+{
+    finalize_line(layout, pl, *line_top_y);
+    *line_top_y += (pl->max_ascent + pl->max_descent > pl->max_line_height
+        ? pl->max_ascent + pl->max_descent : pl->max_line_height);
+    (*line_index)++;
+    *cursor_x = 0.0f;
+    *line_has_content = false;
+    *pl = (PendingLine){ .first_run = layout->run_count };
+}
+
+/* Grows the pending line's metrics to fit a text run in this font. */
+static void fit_line_to_font(PendingLine *pl, const RunFont *rf)
+{
+    if (rf->ascent > pl->max_ascent) pl->max_ascent = rf->ascent;
+    if (-rf->descent > pl->max_descent) pl->max_descent = -rf->descent;
+    if (rf->line_height > pl->max_line_height) pl->max_line_height = rf->line_height;
+}
+
+/* Returns the byte length of the longest prefix of a word that fits in
+   `room`, at least one codepoint so every piece makes progress. */
+static uint32_t fitting_prefix(const RunFont *rf, const char *start, const char *end,
+                               float room, float *out_w)
+{
+    const char *q = start;
+    float used = 0.0f;
+    while (q < end) {
+        const char *next = q;
+        ca_utf8_decode(&next);
+        if (next > end) next = end;
+        float cw = word_width(rf, q, (uint32_t)(next - q));
+        if (q > start && used + cw > room) break;
+        used += cw;
+        q = next;
+    }
+    *out_w = used;
+    return (uint32_t)(q - start);
+}
+
 void ca_inline_layout(Ca_Node *node, float content_w)
 {
     if (!node) return;
@@ -178,20 +219,25 @@ void ca_inline_layout(Ca_Node *node, float content_w)
                 uint32_t word_len = (uint32_t)(p - word_start);
                 float w = word_len ? word_width(&rf, word_start, word_len) : 0.0f;
 
-                if (word_len > 0) {
-                    float needed = (line_has_content ? space_w : 0.0f) + w;
-                    if (line_has_content && cursor_x + needed > content_w) {
-                        finalize_line(layout, &pl, line_top_y);
-                        line_top_y += (pl.max_ascent + pl.max_descent > pl.max_line_height
-                            ? pl.max_ascent + pl.max_descent : pl.max_line_height);
-                        line_index++;
-                        cursor_x = 0.0f;
-                        line_has_content = false;
-                        pl = (PendingLine){ .first_run = layout->run_count,
-                                            .max_ascent = 0, .max_descent = 0,
-                                            .max_line_height = 0 };
-                        needed = w;
+                if (word_len > 0 && w > content_w && content_w > 0.0f) {
+                    /* A word wider than a whole line starts its own line
+                       and breaks between glyphs (overflow-wrap: anywhere). */
+                    const char *piece = word_start;
+                    while (piece < p) {
+                        if (line_has_content)
+                            break_line(layout, &pl, &line_top_y, &line_index, &cursor_x, &line_has_content);
+                        float piece_w;
+                        uint32_t piece_len = fitting_prefix(&rf, piece, p, content_w, &piece_w);
+                        if (!push_run(layout, child, piece, piece_len, cursor_x, piece_w, line_index))
+                            goto done;
+                        cursor_x += piece_w;
+                        line_has_content = true;
+                        fit_line_to_font(&pl, &rf);
+                        piece += piece_len;
                     }
+                } else if (word_len > 0) {
+                    if (line_has_content && cursor_x + space_w + w > content_w)
+                        break_line(layout, &pl, &line_top_y, &line_index, &cursor_x, &line_has_content);
                     if (line_has_content) cursor_x += space_w;
 
                     if (!push_run(layout, child, word_start, word_len,
@@ -199,21 +245,11 @@ void ca_inline_layout(Ca_Node *node, float content_w)
                         goto done;
                     cursor_x += w;
                     line_has_content = true;
-                    if (rf.ascent > pl.max_ascent) pl.max_ascent = rf.ascent;
-                    if (-rf.descent > pl.max_descent) pl.max_descent = -rf.descent;
-                    if (rf.line_height > pl.max_line_height) pl.max_line_height = rf.line_height;
+                    fit_line_to_font(&pl, &rf);
                 }
 
                 if (*p == '\n') {
-                    finalize_line(layout, &pl, line_top_y);
-                    line_top_y += (pl.max_ascent + pl.max_descent > pl.max_line_height
-                        ? pl.max_ascent + pl.max_descent : pl.max_line_height);
-                    line_index++;
-                    cursor_x = 0.0f;
-                    line_has_content = false;
-                    pl = (PendingLine){ .first_run = layout->run_count,
-                                        .max_ascent = 0, .max_descent = 0,
-                                        .max_line_height = 0 };
+                    break_line(layout, &pl, &line_top_y, &line_index, &cursor_x, &line_has_content);
                     p++;
                 } else if (*p == ' ') {
                     p++;
@@ -228,17 +264,8 @@ void ca_inline_layout(Ca_Node *node, float content_w)
             float cw = child->desc.width  > 0.0f ? child->desc.width  : 20.0f * node_ui_scale(child);
             float ch = child->desc.height > 0.0f ? child->desc.height : 20.0f * node_ui_scale(child);
 
-            if (line_has_content && cursor_x + cw > content_w) {
-                finalize_line(layout, &pl, line_top_y);
-                line_top_y += (pl.max_ascent + pl.max_descent > pl.max_line_height
-                    ? pl.max_ascent + pl.max_descent : pl.max_line_height);
-                line_index++;
-                cursor_x = 0.0f;
-                line_has_content = false;
-                pl = (PendingLine){ .first_run = layout->run_count,
-                                    .max_ascent = 0, .max_descent = 0,
-                                    .max_line_height = 0 };
-            }
+            if (line_has_content && cursor_x + cw > content_w)
+                break_line(layout, &pl, &line_top_y, &line_index, &cursor_x, &line_has_content);
 
             if (!push_run(layout, child, NULL, 0, cursor_x, cw, line_index))
                 goto done;

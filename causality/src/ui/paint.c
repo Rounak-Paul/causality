@@ -1650,13 +1650,15 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
             word_w += glyph_adv(tier, cp, cs, desired_size);
         }
         float with_space = (cur_line_w > 0.0f) ? cur_line_w + space_adv + word_w : word_w;
-        if (cur_line_w > 0.0f && with_space > max_w) {
+        /* A word wider than a line starts its own line and breaks between glyphs. */
+        bool split_word = word_w > max_w;
+        if (cur_line_w > 0.0f && (split_word || with_space > max_w)) {
             paint_text_decoration(win, node, tier, metric_scale, line_cs_eff,
                                   line_start_raster / line_cs_eff,
                                   glyph_raster_xpos / line_cs_eff,
                                   baseline_y, rgba, node_clip);
             cur_line++;
-            cur_line_w = word_w;
+            cur_line_w = split_word ? 0.0f : word_w;
             xpos = left_x;
             glyph_raster_xpos = snap_text_position(left_x * line_cs_eff, line_cs_eff, font->display_scale);
             line_start_raster = glyph_raster_xpos;
@@ -1667,12 +1669,28 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
                 glyph_raster_xpos += space_adv * line_cs_eff;
                 cur_line_w += space_adv;
             }
-            cur_line_w += word_w;
+            if (!split_word) cur_line_w += word_w;
         }
 
         /* Emit glyphs for this word */
         while (p < wp) {
             uint32_t cp = ca_utf8_decode(&p);
+            if (split_word) {
+                float adv_w = glyph_adv(tier, cp, cs, desired_size);
+                if (cur_line_w > 0.0f && cur_line_w + adv_w > max_w) {
+                    paint_text_decoration(win, node, tier, metric_scale, line_cs_eff,
+                                          line_start_raster / line_cs_eff,
+                                          glyph_raster_xpos / line_cs_eff,
+                                          baseline_y, rgba, node_clip);
+                    cur_line++;
+                    cur_line_w = 0.0f;
+                    xpos = left_x;
+                    glyph_raster_xpos = snap_text_position(left_x * line_cs_eff, line_cs_eff, font->display_scale);
+                    line_start_raster = glyph_raster_xpos;
+                    baseline_y = start_y + line_height * cur_line;
+                }
+                cur_line_w += adv_w;
+            }
             Ca_FontTier *glyph_tier = tier;
             Ca_Glyph *pc = ca_font_glyph_from_tier(tier, cp, &glyph_tier);
             if (!pc) continue;
