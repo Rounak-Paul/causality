@@ -551,7 +551,7 @@ static void move_row(Ca_Window *window, Ca_TextInput *input, int direction, bool
 }
 
 /* Applies one key press and reports whether the text changed. */
-static bool handle_key(Ca_Window *window, Ca_TextInput *input, int key, int mods)
+static bool handle_key(Ca_Window *window, Ca_TextInput *input, int key, int mods, bool *submit)
 {
     bool primary = (mods & (CA_MOD_CONTROL | CA_MOD_SUPER)) != 0;
     bool shift = (mods & CA_MOD_SHIFT) != 0;
@@ -578,6 +578,11 @@ static bool handle_key(Ca_Window *window, Ca_TextInput *input, int key, int mods
 
     switch (key) {
     case CA_KEY_ENTER:
+        if (input->on_submit && !(input->multiline && shift)) {
+            window->key_consumed[key] = true;
+            *submit = true;
+            return false;
+        }
         if (!input->multiline) return false;
         window->key_consumed[key] = true;
         return insert(input, "\n", EDIT_OTHER);
@@ -667,9 +672,9 @@ static void reveal_row(Ca_TextInput *input)
 void ca_text_input_keys(Ca_Window *window, Ca_TextInput *input)
 {
     if (!window->key_count && !window->char_count) return;
-    bool changed = false;
+    bool changed = false, submit = false;
     for (uint32_t i = 0; i < window->key_count; ++i)
-        changed |= handle_key(window, input, window->key_buf[i], window->key_mods_buf[i]);
+        changed |= handle_key(window, input, window->key_buf[i], window->key_mods_buf[i], &submit);
 
     for (uint32_t i = 0; i < window->char_count; ++i) {
         uint32_t codepoint = window->char_buf[i];
@@ -682,6 +687,8 @@ void ca_text_input_keys(Ca_Window *window, Ca_TextInput *input)
     if (input->multiline) reveal_row(input);
     show_caret(window);
     settle(input, changed);
+    if (submit && input->on_submit)
+        input->on_submit(input, input->submit_data);
 }
 
 /* ---- Pointer ---- */

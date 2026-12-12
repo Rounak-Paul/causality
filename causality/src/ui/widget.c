@@ -1367,6 +1367,8 @@ Ca_TextInput *ca_input(const Ca_InputDesc *desc)
         inp->on_change   = desc->on_change;
         inp->change_data = desc->change_data;
     }
+    inp->on_submit   = desc->on_submit;
+    inp->submit_data = desc->submit_data;
 
     if (desc->hidden)   node->desc.hidden   = true;
     if (desc->disabled) node->desc.disabled = true;

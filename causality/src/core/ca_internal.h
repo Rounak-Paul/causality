@@ -958,6 +958,8 @@ struct Ca_TextInput {
     int         sel_start;    /* selection anchor (-1 = no selection) */
     Ca_ChangeFn on_change;
     void       *change_data;
+    Ca_ChangeFn on_submit;
+    void       *submit_data;
     Ca_InputMode input_mode;
     bool        password_visible;
     float       drag_speed;

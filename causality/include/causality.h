@@ -1070,7 +1070,7 @@ typedef enum Ca_InputMode {
 
 /* <input> — single-line text or draggable numeric input field. */
 typedef struct Ca_InputDesc {
-    bool multiline;               /* wrapped text area; Enter inserts a newline */
+    bool multiline;               /* wrapped text area; Enter inserts a newline unless on_submit is set */
     size_t max_length;            /* UTF-8 byte limit; zero uses buffer capacity */
     const char *text;              /* initial text (NULL = empty)            */
     const char *placeholder;       /* placeholder text (greyed out)          */
@@ -1081,6 +1081,11 @@ typedef struct Ca_InputDesc {
     float       padding[4];
     Ca_ChangeFn on_change;         /* called on every edit                   */
     void       *change_data;
+    /* Called once per Enter press after the frame's keys are processed, so it may
+       replace the text. When set, Enter submits and Shift+Enter inserts a newline
+       in a multiline input. NULL keeps Enter's default behavior. */
+    Ca_ChangeFn on_submit;
+    void       *submit_data;
     Ca_InputMode input_mode;       /* text or validated numeric editing      */
     float       drag_speed;        /* numeric units per horizontal pixel     */
     bool        select_on_focus;   /* a click that focuses the field selects all of it */
