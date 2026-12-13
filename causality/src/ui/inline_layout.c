@@ -32,6 +32,7 @@ typedef struct RunFont {
     float        desired_size;
     float        metric_scale;   /* for ascent/descent/line_height       */
     float        line_height;
+    float        half_leading;   /* extra space above and below from a CSS line-height */
     float        ascent, descent; /* in the SAME scaled space as line_height */
 } RunFont;
 
@@ -56,6 +57,12 @@ static bool resolve_run_font(Ca_Node *child, RunFont *out)
     if (out->line_height < 1.0f) out->line_height = out->desired_size * ui_s * 1.3f;
     out->ascent  = out->tier->ascent  * out->metric_scale;
     out->descent = out->tier->descent * out->metric_scale;
+    out->half_leading = 0.0f;
+    if (child->desc.line_height > 0.0f) {
+        out->line_height = child->desc.line_height;
+        float leading = out->line_height - (out->ascent - out->descent);
+        if (leading > 0.0f) out->half_leading = leading * 0.5f;
+    }
     return true;
 }
 
@@ -116,6 +123,7 @@ typedef struct PendingLine {
     float    max_ascent;
     float    max_descent; /* stored as a positive magnitude */
     float    max_line_height;
+    float    half_leading; /* CSS line-height space above the text of the tallest run */
 } PendingLine;
 
 static void finalize_line(Ca_InlineLayout *layout, const PendingLine *pl,
@@ -123,7 +131,7 @@ static void finalize_line(Ca_InlineLayout *layout, const PendingLine *pl,
 {
     float line_h = pl->max_ascent + pl->max_descent;
     if (line_h < pl->max_line_height) line_h = pl->max_line_height;
-    float baseline = line_top_y + pl->max_ascent;
+    float baseline = line_top_y + pl->max_ascent + pl->half_leading;
 
     for (uint32_t i = pl->first_run; i < layout->run_count; ++i) {
         Ca_InlineRun *run = &layout->runs[i];
@@ -152,6 +160,7 @@ static void fit_line_to_font(PendingLine *pl, const RunFont *rf)
     if (rf->ascent > pl->max_ascent) pl->max_ascent = rf->ascent;
     if (-rf->descent > pl->max_descent) pl->max_descent = -rf->descent;
     if (rf->line_height > pl->max_line_height) pl->max_line_height = rf->line_height;
+    if (rf->half_leading > pl->half_leading) pl->half_leading = rf->half_leading;
 }
 
 /* Returns the byte length of the longest prefix of a word that fits in

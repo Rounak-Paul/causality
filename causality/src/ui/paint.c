@@ -1580,6 +1580,7 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
 
     float line_height = (tier->ascent - tier->descent + tier->line_gap) * metric_scale;
     if (line_height < 1.0f) line_height = desired_size * ui_s * 1.3f;
+    if (node->desc.line_height > 0.0f) line_height = node->desc.line_height;
 
     float max_w = node->w - node->desc.padding_left - node->desc.padding_right;
     if (max_w < 1.0f) return;

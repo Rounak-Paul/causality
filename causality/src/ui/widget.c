@@ -835,8 +835,9 @@ void ca_widget_refresh_css(Ca_Node *node)
         else if (node->elem_type == CA_ELEM_H4) default_height = 20.0f;
         else if (node->elem_type == CA_ELEM_H5 || node->elem_type == CA_ELEM_H6)
             default_height = 18.0f;
-        node->desc.height = default_height * scale +
-                            node->desc.padding_top + node->desc.padding_bottom;
+        float content_height = default_height * scale;
+        if (node->desc.line_height > 0.0f) content_height = node->desc.line_height;
+        node->desc.height = content_height + node->desc.padding_top + node->desc.padding_bottom;
     }
     if (node->widget_type == CA_WIDGET_TEXT_INPUT) {
         if (node->desc.width <= 0.0f) node->desc.width = 160.0f * scale;
@@ -2671,8 +2672,8 @@ Ca_Progress *ca_progress(const Ca_ProgressDesc *desc)
     const char *id = next_key ? next_key : desc->id;
 
     Ca_NodeDesc nd = {0};
-    nd.width  = desc->width > 0 ? s(desc->width) : s(200.0f);
-    nd.height = desc->height > 0 ? s(desc->height) : s(8.0f);
+    nd.width  = desc->width > 0 ? s(desc->width) : 0.0f;
+    nd.height = desc->height > 0 ? s(desc->height) : 0.0f;
 
     bool reused = false;
     Ca_Node *node = claim_child(&nd, CA_WIDGET_PROGRESS, CA_ELEM_PROGRESS, id, &reused);
@@ -2699,6 +2700,9 @@ Ca_Progress *ca_progress(const Ca_ProgressDesc *desc)
 
     uint32_t dummy = 0;
     apply_css(node, &node->desc, CA_ELEM_PROGRESS, desc->style, id, &dummy, NULL);
+    /* A size neither the descriptor nor the style gave falls back to the default bar. */
+    if (node->desc.width <= 0.0f) node->desc.width = s(200.0f);
+    if (node->desc.height <= 0.0f) node->desc.height = s(8.0f);
     return p;
 }
 
