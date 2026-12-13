@@ -139,7 +139,7 @@ static float measure_text_width(Ca_Node *node, const char *txt)
             continue;
         }
         uint32_t cp = ca_utf8_decode(&p);
-        line_w += glyph_adv(tier, cp, cs, desired_size);
+        line_w += glyph_adv(tier, cp, cs, desired_size) + node->desc.letter_spacing;
     }
     if (line_w > max_w) max_w = line_w;
 
@@ -215,7 +215,33 @@ static float measure_node_text_width(Ca_Node *node)
 
 /* Estimate a node's natural size along a given axis (true=height, false=width).
    Used for auto-sizing children that have no explicit size and no flex-grow. */
-static float content_size(Ca_Node *node, bool want_height)
+/* Width a child will take inside a parent whose content box is avail_w wide,
+   or 0 when the parent's width is not known yet. */
+static float hint_width(const Ca_Node *child, float avail_w)
+{
+    float w = avail_w - child->desc.margin_left - child->desc.margin_right;
+    if (child->desc.width > 0.0f)
+        w = child->desc.width_pct ? avail_w * child->desc.width / 100.0f : child->desc.width;
+    else if (child->desc.max_w > 0.0f && w > child->desc.max_w)
+        w = child->desc.max_w;
+    return w > 0.0f ? w : 0.0f;
+}
+
+/* Height of a wrapped label laid out at width, or 0 when it is not one. Before
+   its first layout a label has no width of its own, so the width it is about to
+   get must be supplied or every paragraph would measure as a single line. */
+static float wrapped_height_at(Ca_Node *node, float width)
+{
+    float laid_out = node->w;
+    if (width > 0.0f) node->w = width;
+    float height = measure_wrapped_text_height(node);
+    node->w = laid_out;
+    return height;
+}
+
+/* Natural size of a node on one axis. For heights, avail_w is the width the
+   node is expected to get (0 when unknown). */
+static float content_size(Ca_Node *node, bool want_height, float avail_w)
 {
     if (node->desc.hidden) return 0.0f;
 
@@ -233,7 +259,8 @@ static float content_size(Ca_Node *node, bool want_height)
     /* Leaf text-bearing widgets have intrinsic width, matching browser-like row sizing. */
     if (node->child_count == 0) {
         if (!want_height) return measure_node_text_width(node);
-        return 20.0f * node_ui_scale(node);
+        float wrapped = wrapped_height_at(node, avail_w);
+        return wrapped > 0.0f ? wrapped : 20.0f * node_ui_scale(node);
     }
 
     /* Inline formatting context: asking for height requires actually
@@ -246,9 +273,9 @@ static float content_size(Ca_Node *node, bool want_height)
        layout, not by its own wrapped content), so no special width
        simulation is attempted here. */
     if (node->desc.inline_flow && want_height) {
-        float avail_w = node->desc.width;
-        if (avail_w <= 0.0f) avail_w = 9999.0f;
-        float inner_w = avail_w - node->desc.padding_left - node->desc.padding_right;
+        float flow_w = node->desc.width > 0.0f ? node->desc.width : avail_w;
+        if (flow_w <= 0.0f) flow_w = 9999.0f;
+        float inner_w = flow_w - node->desc.padding_left - node->desc.padding_right;
         if (inner_w < 0.0f) inner_w = 0.0f;
         ca_inline_layout(node, inner_w);
         float content_h = node->inline_layout ? node->inline_layout->content_h : 0.0f;
@@ -263,13 +290,20 @@ static float content_size(Ca_Node *node, bool want_height)
         : (node->desc.padding_left + node->desc.padding_right);
     float gap = node->desc.gap;
 
+    /* The width this container's content box is expected to have. */
+    float own_w = node->desc.width > 0.0f && !node->desc.width_pct ? node->desc.width : avail_w;
+    if (node->desc.max_w > 0.0f && own_w > node->desc.max_w) own_w = node->desc.max_w;
+    float content_w = own_w - node->desc.padding_left - node->desc.padding_right;
+    if (content_w < 0.0f) content_w = 0.0f;
+
     /* For a wrapping row container, asking for height requires simulating
        line breaks to find how many lines there are. */
     if (do_wrap && is_row && want_height) {
         /* A percentage width is relative to the parent, so use the last laid-out width. */
-        float avail_w = node->desc.width_pct ? node->w : node->desc.width;
-        if (avail_w <= 0.0f) avail_w = 9999.0f; /* will be constrained by parent later */
-        float inner_w = avail_w - node->desc.padding_left - node->desc.padding_right;
+        float row_w = node->desc.width_pct ? node->w : node->desc.width;
+        if (row_w <= 0.0f) row_w = avail_w;
+        if (row_w <= 0.0f) row_w = 9999.0f; /* will be constrained by parent later */
+        float inner_w = row_w - node->desc.padding_left - node->desc.padding_right;
         if (inner_w < 0.0f) inner_w = 0.0f;
 
         float line_used = 0;
@@ -280,9 +314,9 @@ static float content_size(Ca_Node *node, bool want_height)
         for (uint32_t i = 0; i < node->child_count; ++i) {
             Ca_Node *child = node->children[i];
             if (child->desc.hidden || child->desc.position != CA_POSITION_RELATIVE) continue;
-            float cw = child->desc.width > 0.0f ? child->desc.width : content_size(child, false);
+            float cw = child->desc.width > 0.0f ? child->desc.width : content_size(child, false, 0.0f);
             if (cw <= 0.0f) cw = 20.0f * node_ui_scale(child);
-            float ch = child->desc.height > 0.0f ? child->desc.height : content_size(child, true);
+            float ch = child->desc.height > 0.0f ? child->desc.height : content_size(child, true, cw);
             if (ch <= 0.0f) ch = 20.0f * node_ui_scale(child);
 
             float added = cw + (line_vis > 0 ? gap : 0);
@@ -316,9 +350,10 @@ static float content_size(Ca_Node *node, bool want_height)
         for (uint32_t i = 0; i < node->child_count; ++i) {
             Ca_Node *child = node->children[i];
             if (child->desc.hidden || child->desc.position != CA_POSITION_RELATIVE) continue;
-            float ch = child->desc.height > 0.0f ? child->desc.height : content_size(child, true);
+            float ch = child->desc.height > 0.0f ? child->desc.height
+                : content_size(child, true, child->desc.width > 0.0f ? child->desc.width : child->w);
             if (ch <= 0.0f) ch = 20.0f * node_ui_scale(child);
-            float cw = child->desc.width > 0.0f ? child->desc.width : content_size(child, false);
+            float cw = child->desc.width > 0.0f ? child->desc.width : content_size(child, false, 0.0f);
             if (cw <= 0.0f) cw = 20.0f * node_ui_scale(child);
 
             float added = ch + (line_vis > 0 ? gap : 0);
@@ -348,7 +383,11 @@ static float content_size(Ca_Node *node, bool want_height)
     for (uint32_t i = 0; i < node->child_count; ++i) {
         Ca_Node *child = node->children[i];
         if (child->desc.hidden || child->desc.position != CA_POSITION_RELATIVE) continue;
-        float csz = content_size(child, want_height);
+        /* A column stretches its children; a row's widths are only known from the last layout. */
+        float child_w = !want_height ? 0.0f
+            : !is_row ? hint_width(child, content_w)
+            : child->desc.width > 0.0f ? hint_width(child, content_w) : child->w;
+        float csz = content_size(child, want_height, child_w);
         if (summing) total += csz; else if (csz > max_val) max_val = csz;
         vis++;
     }
@@ -654,7 +693,7 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
         if (ms > 0.0f) {
             child_hypo_main[i] = ms;
         } else {
-            float nat = content_size(child, !is_row);
+            float nat = content_size(child, !is_row, is_row ? 0.0f : hint_width(child, inner_w));
             child_hypo_main[i] = nat > 0.0f ? nat : 0.0f;
         }
         /* The hypothetical size is clamped by max-width/max-height, so
@@ -732,7 +771,7 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
             line_vis++;
 
             float cs_val = is_row ? child->desc.height : child->desc.width;
-            if (cs_val <= 0) cs_val = content_size(child, is_row);
+            if (cs_val <= 0) cs_val = content_size(child, is_row, is_row ? child_hypo_main[i] : 0.0f);
             if (cs_val <= 0) cs_val = 20.0f * node_ui_scale(child);
             if (cs_val > ln->cross_size) ln->cross_size = cs_val;
 
@@ -820,7 +859,7 @@ static void layout_node(Ca_Node *node, float x, float y, float avail_w, float av
                     ? child->desc.align_self
                     : node->desc.align_items;
                 if (align == CA_ALIGN_CENTER || align == CA_ALIGN_END) {
-                    float nat_cross = content_size(child, is_row);
+                    float nat_cross = content_size(child, is_row, is_row ? child->w : 0.0f);
                     cc = nat_cross > 0.0f ? nat_cross : line_avail_cross;
                 } else {
                     cc = line_avail_cross;

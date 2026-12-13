@@ -1888,7 +1888,7 @@ static void paint_text(Ca_Window *win, Ca_Font *font,
         const char *p = text;
         while (*p) {
             uint32_t cp = ca_utf8_decode(&p);
-            text_w += glyph_adv(tier, cp, cs, desired_size);
+            text_w += glyph_adv(tier, cp, cs, desired_size) + node->desc.letter_spacing;
         }
     }
 
@@ -1955,7 +1955,7 @@ static void paint_text(Ca_Window *win, Ca_Font *font,
     while (*p && !ended) {
         uint32_t cp = ca_utf8_decode(&p);
         if (elide) {
-            used += glyph_adv(tier, cp, cs, desired_size);
+            used += glyph_adv(tier, cp, cs, desired_size) + node->desc.letter_spacing;
             if (used > limit) {
                 cp = 0x2026u;
                 ended = true;
