@@ -17,6 +17,7 @@
 #include FT_FREETYPE_H
 #include FT_LCD_FILTER_H
 #include FT_MODULE_H
+#include FT_OUTLINE_H
 #include FT_TRUETYPE_TABLES_H
 
 #include <stdio.h>
@@ -957,6 +958,33 @@ static bool font_should_strengthen_glyph(const Ca_Font *font,
 }
 
 /*
+ * Thicken a loaded outline glyph on 1x displays (stem darkening).
+ *
+ * Light hinting leaves thin stems about one pixel wide at small sizes, which
+ * anti-aliasing then spreads into pale grey. Emboldening the outline by a
+ * fraction of a pixel before rasterising restores their contrast. The advance
+ * is left untouched so monospace columns stay aligned. HiDPI displays have
+ * enough pixels per stem and are never darkened.
+ *
+ * font          Font object (checked for display_scale).
+ * slot          Glyph slot holding the loaded, not yet rendered, glyph.
+ * supersample   Ratio the glyph was loaded at, so the strength stays in display pixels.
+ * is_icon_range true for icon glyphs, which are darkened evenly in both axes.
+ */
+static void font_darken_glyph(const Ca_Font *font, FT_GlyphSlot slot,
+                              int supersample, bool is_icon_range)
+{
+    if (!font || !slot || font->display_scale >= 1.5f ||
+        slot->format != FT_GLYPH_FORMAT_OUTLINE)
+        return;
+    const float x_px = is_icon_range ? CA_FONT_DARKEN_ICON_PX : CA_FONT_DARKEN_TEXT_X_PX;
+    const float y_px = is_icon_range ? CA_FONT_DARKEN_ICON_PX : CA_FONT_DARKEN_TEXT_Y_PX;
+    const FT_Pos x = (FT_Pos)(x_px * 64.0f * (float)supersample + 0.5f);
+    const FT_Pos y = (FT_Pos)(y_px * 64.0f * (float)supersample + 0.5f);
+    FT_Outline_EmboldenXY(&slot->outline, x, y);
+}
+
+/*
  * Allocate a w x h rectangle from the shelf packer on an atlas page.
  *
  * Uses a simple shelf-packing algorithm: appends to the current shelf or
@@ -1291,6 +1319,7 @@ static bool font_render_glyph(Ca_FontTier *tier, uint32_t cp, Ca_Glyph *g)
     }
     if (FT_Load_Glyph(face, gi, load_flags) != 0) return false;
     FT_GlyphSlot slot = face->glyph;
+    font_darken_glyph(font, slot, supersample, is_icon_range);
     FT_Render_Mode mode = use_lcd ? FT_RENDER_MODE_LCD : FT_RENDER_MODE_NORMAL;
     if (FT_Render_Glyph(slot, mode) != 0) return false;
 

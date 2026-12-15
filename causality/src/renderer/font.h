@@ -27,6 +27,11 @@
 #define CA_FONT_TEXT_SUPERSAMPLE_LOW_DPI_SMALL 1
 #define CA_FONT_TEXT_SUPERSAMPLE_LOW_DPI_LARGE 2
 #define CA_FONT_TEXT_SUPERSAMPLE_HIDPI         1
+
+/* Outline emboldening on 1x displays, in display pixels (see font_darken_glyph). */
+#define CA_FONT_DARKEN_TEXT_X_PX 0.5f
+#define CA_FONT_DARKEN_TEXT_Y_PX 0.25f
+#define CA_FONT_DARKEN_ICON_PX   0.5f
 #define CA_FONT_ATLAS_W        4096
 #define CA_FONT_ATLAS_H        4096
 #define CA_FONT_PAGE_SIZE      1024
