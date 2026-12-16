@@ -29,6 +29,13 @@ void ca_text_input_display(const Ca_TextInput *input, char *out, size_t capacity
 /* Returns the width of the display text preceding a byte offset into the real text. */
 float ca_text_input_offset_x(const Ca_TextInput *input, int offset);
 
+/* Finds the run of letters, spaces or punctuation around a byte offset of text. */
+void ca_text_word_range(const char *text, int offset, int *begin, int *end);
+
+/* Counts a press toward a double or triple click, from 1 to 3. repeatable tells whether the
+   previous press went to the same target. */
+int ca_pointer_click_count(Ca_Window *window, float x, float y, bool repeatable);
+
 /* Resets editing state after the text was replaced from outside the editor. */
 void ca_text_input_replaced(Ca_TextInput *input);
 

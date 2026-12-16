@@ -800,6 +800,7 @@ struct Ca_Node {
     /* Owned copy of the builder's inline_style, so every later re-resolve
        applies it over the cascade like the first one did. NULL when none. */
     char         *inline_css;
+    uint32_t      select_begin, select_end; /* highlighted bytes of a label; see text_selection.c */
     float         x, y, w, h;     /* computed by layout pass         */
     Ca_Window    *window;
     Ca_Node      *parent;
@@ -1355,6 +1356,16 @@ typedef struct {
     uint32_t           frame_slot;
 } Ca_WindowCapture;
 
+/* A text selection: two label positions inside one `user-select: text` container. */
+typedef struct Ca_TextSelection {
+    Ca_Node  *root;                        /* container of the latest press, NULL when none */
+    Ca_Node  *anchor, *focus;              /* labels at the fixed and moving end, or both NULL */
+    uint32_t  anchor_offset, focus_offset; /* byte offsets, clamped to the text when used */
+    bool      dragging;                    /* the button that started it is still held */
+    bool      marked;                      /* some label highlights a range */
+    double    drag_time;                   /* latest drag step, for auto-scrolling */
+} Ca_TextSelection;
+
 struct Ca_Window {
     void         *platform_handle; /* owned and interpreted by the selected backend */
     Ca_Instance  *instance;
@@ -1498,6 +1509,7 @@ struct Ca_Window {
     double        click_time;
     float         click_x, click_y;
     int           click_count;
+    Ca_TextSelection selection;
     bool          app_keyboard;           /* app owns keyboard; only text inputs take native focus */
     Ca_DynArray   char_storage;
     uint32_t     *char_buf;               /* Unicode codepoints this frame */

@@ -76,6 +76,17 @@ static int character_class(char byte)
     return c == ' ' || c == '\n' || c == '\t' ? 1 : 2;
 }
 
+void ca_text_word_range(const char *text, int offset, int *begin, int *end)
+{
+    if (!text[offset]) offset = previous_offset(text, offset);
+    *begin = *end = offset;
+    if (!text[offset]) return;
+    int kind = character_class(text[offset]);
+    while (*begin > 0 && character_class(text[previous_offset(text, *begin)]) == kind)
+        *begin = previous_offset(text, *begin);
+    while (text[*end] && character_class(text[*end]) == kind) *end = next_offset(text, *end);
+}
+
 /* Returns the start of the word before offset. Passwords count as one word. */
 static int word_before(const Ca_TextInput *input, int offset)
 {
@@ -693,19 +704,24 @@ void ca_text_input_keys(Ca_Window *window, Ca_TextInput *input)
 
 /* ---- Pointer ---- */
 
-void ca_text_input_press(Ca_Window *window, Ca_TextInput *input, float x, float y,
-                         bool was_focused)
+int ca_pointer_click_count(Ca_Window *window, float x, float y, bool repeatable)
 {
     float scale = window->ui_scale > 0.0f ? window->ui_scale : 1.0f;
     double now = ca_platform_time();
-    bool repeated = was_focused && now - window->click_time < MULTI_CLICK_SECONDS &&
+    bool repeated = repeatable && now - window->click_time < MULTI_CLICK_SECONDS &&
                     fabsf(x - window->click_x) + fabsf(y - window->click_y) <
                         MULTI_CLICK_DISTANCE * scale;
     window->click_count = repeated ? window->click_count % 3 + 1 : 1;
     window->click_time = now;
     window->click_x = x;
     window->click_y = y;
+    return window->click_count;
+}
 
+void ca_text_input_press(Ca_Window *window, Ca_TextInput *input, float x, float y,
+                         bool was_focused)
+{
+    ca_pointer_click_count(window, x, y, was_focused);
     if (!was_focused) input->scroll = 0.0f;
     int hit = ca_input_hit(input, x, y);
     bool shift = (window->mouse_mods & CA_MOD_SHIFT) != 0 && was_focused;

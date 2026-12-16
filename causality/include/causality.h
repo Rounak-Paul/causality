@@ -372,6 +372,27 @@ CA_API void        ca_clipboard_set_text(Ca_Window *window, const char *text);
  */
 CA_API const char *ca_clipboard_get_text(Ca_Window *window);
 
+/*
+ * Text selection
+ *
+ * Labels inside an element styled `user-select: text` can be selected with the pointer: drag,
+ * double click for a word, triple click for a paragraph, Shift+click to extend. The primary
+ * modifier with C copies and with A selects the whole element. `user-select: none` excludes a
+ * part, and the text of buttons is excluded unless it opts in.
+ */
+
+/* Reports whether text is selected, or a drag is selecting it now. */
+CA_API bool ca_text_selection_active(const Ca_Window *window);
+
+/* Copies the selected text to the clipboard. Returns false when nothing is selected. */
+CA_API bool ca_text_selection_copy(Ca_Window *window);
+
+/* Selects all text of a container that lies in, or is, a `user-select: text` element. */
+CA_API void ca_text_selection_select_all(Ca_Div *container);
+
+/* Drops the window's text selection, for use when its content is replaced by other content. */
+CA_API void ca_text_selection_clear(Ca_Window *window);
+
 /* Modifier keys held when a mouse button event arrived (ca_window_mouse_mods). */
 enum {
     CA_MOD_SHIFT   = 0x0001,

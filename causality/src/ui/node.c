@@ -6,6 +6,7 @@
 #include "motion.h"
 #include "style.h"
 #include "inline_layout.h"
+#include "text_selection.h"
 #include "menu_storage.h"
 #include "viewport.h"
 #include "webview.h"
@@ -404,6 +405,7 @@ static void free_subtree(Ca_Node *node)
         if (w->drag_node           == node) w->drag_node           = NULL;
         if (w->user_drag_node      == node) w->user_drag_node      = NULL;
         if (w->scrollbar_drag_node == node) w->scrollbar_drag_node = NULL;
+        ca_text_selection_forget(w, node);
 
         /* Tooltips and context menus attach to an *external* node (e.g. a
            tree-node header row) by raw pointer, tracked in a separate pool

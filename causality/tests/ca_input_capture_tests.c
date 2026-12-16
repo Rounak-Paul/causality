@@ -6,6 +6,8 @@
 #include "widget.h"
 #include "node.h"
 #include "paint.h"
+#include "css.h"
+#include "text_selection.h"
 #include "ca_reactive.h"
 #include "../src/reactive/reactive.h"
 
@@ -954,6 +956,92 @@ static bool test_viewport_redraw_invalidates_content(void)
     return true;
 }
 
+/** Builds three labels, one inside a button, under the window root. */
+static void build_selectable(Ca_Window *window, const char *first, const char *last, Ca_Label *labels[3])
+{
+    ca_widget_ctx_enter(window);
+    ca_reconcile_begin((Ca_Div *)window->root);
+    labels[0] = ca_text(&(Ca_TextDesc){ .text = first });
+    ca_btn_begin(&(Ca_BtnDesc){ .on_click = NULL });
+    labels[1] = ca_text(&(Ca_TextDesc){ .text = "button" });
+    ca_btn_end();
+    if (last) labels[2] = ca_text(&(Ca_TextDesc){ .text = last });
+    ca_div_end();
+    ca_widget_ctx_leave();
+}
+
+/** Compares the selected text with what is expected, where NULL means nothing selected. */
+static bool selects(Ca_Window *window, const char *expected)
+{
+    char *text = ca_text_selection_build(window);
+    bool equal = text && expected ? strcmp(text, expected) == 0 : text == expected;
+    if (!equal) fprintf(stderr, "selected: %s\n", text ? text : "(nothing)");
+    CA_FREE(text);
+    return equal;
+}
+
+/** Text selection copies in document order, skips buttons and survives text changes and removal. */
+static bool test_text_selection(void)
+{
+    Ca_Instance instance = {0};
+    Ca_Window window = {0};
+    window.instance = &instance;
+    window.ui_scale = 1.0f;
+    CHECK(ca_node_system_init(&window));
+    CHECK(ca_node_root(&window));
+    Ca_Label *labels[3] = {0};
+    build_selectable(&window, "caf\xC3\xA9 one", "two", labels);
+    place_node(labels[0]->node, 0.0f, 0.0f, 100.0f, 18.0f);
+    place_node(labels[2]->node, 0.0f, 40.0f, 100.0f, 18.0f);
+
+    ca_text_selection_select_all((Ca_Div *)window.root);
+    CHECK(selects(&window, NULL));
+
+    window.root->desc.user_select = CA_CSS_USER_SELECT_TEXT;
+    CHECK(ca_text_selectable(labels[0]->node) && !ca_text_selectable(labels[1]->node));
+    ca_text_selection_select_all((Ca_Div *)window.root);
+    CHECK(ca_text_selection_active(&window));
+    CHECK(selects(&window, "caf\xC3\xA9 one\n\ntwo"));
+    labels[1]->node->parent->desc.user_select = CA_CSS_USER_SELECT_TEXT;
+    place_node(labels[1]->node, 0.0f, 20.0f, 100.0f, 18.0f);
+    CHECK(selects(&window, "caf\xC3\xA9 one\nbutton\ntwo"));
+    labels[1]->node->parent->desc.user_select = CA_CSS_USER_SELECT_NONE;
+
+    /* Ends may come in either order, and offsets snap to characters and the text's length. */
+    window.selection.anchor = labels[2]->node;
+    window.selection.anchor_offset = 2;
+    window.selection.focus = labels[0]->node;
+    window.selection.focus_offset = 4;
+    CHECK(selects(&window, "\xC3\xA9 one\n\ntw"));
+    build_selectable(&window, "caf", "two", labels);
+    CHECK(selects(&window, "tw"));
+
+    memset(window.key_consumed, 0, sizeof(window.key_consumed));
+    press_key(&window, CA_KEY_A, CA_MOD_SUPER);
+    CHECK(window.key_consumed[CA_KEY_A] && selects(&window, "caf\n\ntwo"));
+    press_key(&window, CA_KEY_C, CA_MOD_SUPER);
+    CHECK(window.key_consumed[CA_KEY_C]);
+
+    build_selectable(&window, "caf", NULL, labels);
+    CHECK(selects(&window, NULL));
+    CHECK(labels[0]->node->select_begin == labels[0]->node->select_end);
+
+    ca_text_selection_select_all((Ca_Div *)window.root);
+    CHECK(selects(&window, "caf"));
+    window.root->desc.hidden = true;
+    CHECK(selects(&window, NULL));
+    window.root->desc.hidden = false;
+
+    ca_text_selection_select_all((Ca_Div *)window.root);
+    ca_text_selection_clear(&window);
+    CHECK(!ca_text_selection_active(&window) && selects(&window, NULL));
+    press_key(&window, CA_KEY_A, CA_MOD_SUPER);
+    CHECK(selects(&window, NULL));
+    ca_node_system_shutdown(&window);
+    ca_widget_ctx_release_instance(&instance);
+    return true;
+}
+
 int main(void)
 {
     if (!test_viewport_redraw_invalidates_content()) return 1;
@@ -966,6 +1054,7 @@ int main(void)
     if (!test_batched_drag_press_location()) return 1;
     if (!test_input_selection_replacement()) return 1;
     if (!test_input_editing()) return 1;
+    if (!test_text_selection()) return 1;
     if (!test_reconciled_input_text()) return 1;
     if (!test_focused_button_capture()) return 1;
     if (!test_splitter_pointer_capture()) return 1;

@@ -30,6 +30,7 @@
 #include "viewport.h"
 #include "webview.h"
 #include "text_input.h"
+#include "text_selection.h"
 #include "../platform/window.h"
 
 #include <assert.h>
@@ -4495,7 +4496,7 @@ void ca_window_input_capture(const Ca_Window *window,
                 keyboard = true;
         }
         if (window->drag_node || window->numeric_drag_input ||
-            window->scrollbar_drag_node)
+            window->scrollbar_drag_node || window->selection.dragging)
             pointer = true;
         for (uint32_t i = 0; !pointer &&
              i < ca_pool_slot_count(&window->splitter_pool); ++i) {
@@ -5011,6 +5012,7 @@ void ca_widget_input_pass(Ca_Window *win)
         if (!input->in_use || !input->node) continue;
         ca_text_input_drag(win, input, mx, my, left_down);
     }
+    ca_text_selection_drag(win, mx, my, left_down);
 
     /* --- Scrollbar drag handling ---
        Scrollbars are paint-only overlays (no nodes).  We hit-test them here
@@ -5386,6 +5388,8 @@ void ca_widget_input_pass(Ca_Window *win)
         }
     }
 
+    ca_text_selection_keys(win, input_for_node(win, win->focused_node));
+
     /* --- Menu bar sub-menu hover tracking (runs every frame) --- */
     if (ca_pool_slot_count(&win->menubar_pool) > 0) {
         for (uint32_t i = 0; i < ca_pool_slot_count(&win->menubar_pool); ++i) {
@@ -5719,6 +5723,11 @@ void ca_widget_input_pass(Ca_Window *win)
             if (old_focus) old_focus->dirty |= CA_DIRTY_CONTENT;
             if (win->focused_node) win->focused_node->dirty |= CA_DIRTY_CONTENT;
         }
+
+        bool press_taken = clicked_focus || ca_widget_splitter_hit_at(win, mx, my) ||
+                           drag_target(win, mx, my, 0);
+        ca_text_selection_press(win, press_taken ? NULL : pointer_top_node(win, mx, my, top_z),
+                                mx, my);
 
         /* A press and release delivered in one frame leave no later one to end on. */
         Ca_TextInput *pressed = clicked_focus && !left_down
@@ -6154,6 +6163,8 @@ void ca_widget_input_pass(Ca_Window *win)
         }
     }
 
+    ca_text_selection_sync(win);
+
     /* --- Hover tracking --- */
     Ca_Node *previous_hovered = win->hovered_node;
     win->hovered_node = NULL;
@@ -6238,9 +6249,10 @@ void ca_widget_input_pass(Ca_Window *win)
         }
     }
 
-    bool hover_text = win->hovered_node &&
-                      win->hovered_node->widget_type == CA_WIDGET_TEXT_INPUT &&
-                      !is_effectively_disabled(win->hovered_node);
+    bool hover_text = win->selection.dragging || ca_text_selectable(win->hovered_node) ||
+                      (win->hovered_node &&
+                       win->hovered_node->widget_type == CA_WIDGET_TEXT_INPUT &&
+                       !is_effectively_disabled(win->hovered_node));
     if (hover_text != win->hover_text) {
         win->hover_text = hover_text;
         ca_platform_apply_pointer_cursor(win);

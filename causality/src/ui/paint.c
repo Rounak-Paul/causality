@@ -9,6 +9,7 @@
 #include "widget.h"
 #include "font.h"
 #include "inline_layout.h"
+#include "text_selection.h"
 #include "style.h"
 #include "scrollbar.h"
 #include "../../include/ca_icons.h"
@@ -419,6 +420,40 @@ static void paint_ambient(Ca_Window *win, const Ca_Node *node)
     cmd->in_use        = true;
 }
 
+/* Where highlighted text spans are drawn. */
+typedef struct {
+    Ca_Window *window;
+    const Ca_Node *node;
+    ClipRect clip;
+} SelectionPaint;
+
+/* Draws one highlighted span of selected text. */
+static void paint_selection_rect(float x, float y, float w, float h, void *context)
+{
+    const SelectionPaint *paint = context;
+    Ca_Window *win = paint->window;
+    if (!ca_window_reserve_draw_commands(win, (size_t)win->draw_cmd_count + 1u)) return;
+    Ca_DrawCmd *cmd = &win->draw_cmds[win->draw_cmd_count++];
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->type = CA_DRAW_RECT;
+    cmd->x = x;
+    cmd->y = y;
+    cmd->w = w;
+    cmd->h = h;
+    unpack_color(win_palette(win)->accent, &cmd->r, &cmd->g, &cmd->b, &cmd->a);
+    cmd->a *= 0.35f;
+    cmd->z_index = paint->node->desc.z_index;
+    cmd->in_use = true;
+    set_clip(cmd, paint->clip);
+}
+
+/* Draws the highlight behind a label's, or an inline container's, selected text. */
+static void paint_text_selection(Ca_Window *win, Ca_Node *node, ClipRect clip)
+{
+    ca_text_selection_rects(node, paint_selection_rect,
+                            &(SelectionPaint){ .window = win, .node = node, .clip = clip });
+}
+
 static void paint_node_content(Ca_Window *win, Ca_Font *font, Ca_Node *node, ClipRect clip)
 {
     if (!node->in_use) return;
@@ -607,6 +642,7 @@ static void paint_node_content(Ca_Window *win, Ca_Font *font, Ca_Node *node, Cli
        paint_tree_cached's call site) so they are not also painted
        independently here. */
     if (node->desc.inline_flow) {
+        paint_text_selection(win, node, clip);
         paint_inline_children(win, font, node, clip);
         return;
     }
@@ -617,6 +653,7 @@ static void paint_node_content(Ca_Window *win, Ca_Font *font, Ca_Node *node, Cli
         if (lbl && lbl->in_use) {
             const char *txt = ca_label_get_text(lbl);
             if (txt[0]) {
+                paint_text_selection(win, node, text_clip_for_node(node));
                 if (node->desc.text_wrap)
                     paint_text_wrapped(win, font, node, txt, lbl->color);
                 else
