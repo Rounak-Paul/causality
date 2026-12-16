@@ -366,31 +366,10 @@ void ca_instance_set_scale(Ca_Instance *instance, float scale)
     for (size_t i = 0; i < ca_pool_slot_count(&instance->windows); ++i) {
         Ca_Window *w = CA_POOL_AT(instance->windows, Ca_Window, i);
         if (!w->in_use) continue;
-        float old_scale = (w->ui_scale > 0.0f) ? w->ui_scale : 1.0f;
-        w->ui_scale = scale;
-        w->titlebar_needs_rebuild = true;
-
-        /* Schedule a deferred rescale of the static content tree.
-           Done at the start of the next frame (before input/drag processing)
-           to avoid corrupting layout values mid-slider-drag.
-           pending_scale_ratio accumulates if called multiple times per frame. */
-        if (old_scale > 0.0f && scale != old_scale) {
-            float ratio = scale / old_scale;
-            w->pending_scale_ratio = (w->pending_scale_ratio > 0.0f)
-                ? w->pending_scale_ratio * ratio
-                : ratio;
-        }
-
-        /* Recompute status bar height from the stored raw (unscaled) height. */
-        if (w->status_bar_node && w->status_bar_raw_height > 0.0f) {
-            w->status_bar_height = w->status_bar_raw_height * scale;
-            w->status_bar_node->desc.height = w->status_bar_height;
-            w->status_bar_node->dirty |= CA_DIRTY_LAYOUT | CA_DIRTY_CONTENT;
-            w->statusbar_needs_rebuild = true;
-        }
-
-        if (w->root)
-            w->root->dirty |= CA_DIRTY_LAYOUT | CA_DIRTY_CONTENT;
+        /* A drag in progress holds layout values, so the window keeps its
+           old scale until ca_ui_update sees the drag end. */
+        w->pending_ui_scale = scale;
+        if (!w->drag_node) ca_ui_commit_scale(w);
     }
 
     ca_instance_wake();

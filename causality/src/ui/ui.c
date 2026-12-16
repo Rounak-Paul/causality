@@ -47,9 +47,25 @@ static void rescale_desc(Ca_NodeDesc *d, float ratio)
     d->margin_bottom  *= ratio;
     d->margin_left    *= ratio;
     d->gap            *= ratio;
+    d->row_gap        *= ratio;
+    d->column_gap     *= ratio;
+    d->flex_basis     *= ratio;
+    d->line_height    *= ratio;
+    d->letter_spacing *= ratio;
+    d->word_spacing   *= ratio;
     d->corner_radius  *= ratio;
-    d->pos_x          *= ratio;
-    d->pos_y          *= ratio;
+    d->border_radius_tl *= ratio;
+    d->border_radius_tr *= ratio;
+    d->border_radius_br *= ratio;
+    d->border_radius_bl *= ratio;
+    if (!(d->position_percent & 1u)) d->pos_x      *= ratio;
+    if (!(d->position_percent & 2u)) d->pos_right  *= ratio;
+    if (!(d->position_percent & 4u)) d->pos_y      *= ratio;
+    if (!(d->position_percent & 8u)) d->pos_bottom *= ratio;
+    d->translate_x    *= ratio;
+    d->translate_y    *= ratio;
+    d->outline_width  *= ratio;
+    d->outline_offset *= ratio;
     d->border_width   *= ratio;
     d->border_top_w   *= ratio;
     d->border_right_w *= ratio;
@@ -62,11 +78,13 @@ static void rescale_desc(Ca_NodeDesc *d, float ratio)
     d->glow_radius    *= ratio;
     d->scrollbar_width *= ratio;
     d->scrollbar_radius *= ratio;
+    d->scrollbar_track_border_width *= ratio;
+    d->scrollbar_thumb_border_width *= ratio;
 }
 
 /* Recursively rescale all resolved dimension values in a node subtree by
-   `ratio`.  Applied once per frame at frame-start for deferred scale changes
-   so static nodes (built once, never reconciled) pick up the new ui_scale. */
+   `ratio`, so static nodes (built once, never reconciled) pick up a new
+   ui_scale. */
 static void rescale_nodes(Ca_Node *node, float ratio)
 {
     if (!node || !node->in_use) return;
@@ -85,6 +103,31 @@ static void rescale_nodes(Ca_Node *node, float ratio)
     node->dirty |= CA_DIRTY_LAYOUT | CA_DIRTY_CONTENT;
     for (uint32_t ci = 0; ci < node->child_count; ci++)
         rescale_nodes(node->children[ci], ratio);
+}
+
+/* Switching ui_scale and rescaling the tree in one step keeps every node
+   resolved at the current ui_scale. If the two were separated, nodes built or
+   restyled in between would already use the new scale and be scaled twice. */
+void ca_ui_commit_scale(Ca_Window *win)
+{
+    if (!win || win->pending_ui_scale <= 0.0f) return;
+    const float old_scale = win->ui_scale > 0.0f ? win->ui_scale : 1.0f;
+    const float scale = win->pending_ui_scale;
+    win->pending_ui_scale = 0.0f;
+    win->ui_scale = scale;
+    if (scale == old_scale) return;
+
+    win->titlebar_needs_rebuild = true;
+    if (win->content_root) rescale_nodes(win->content_root, scale / old_scale);
+
+    /* Recompute status bar height from the stored raw (unscaled) height. */
+    if (win->status_bar_node && win->status_bar_raw_height > 0.0f) {
+        win->status_bar_height = win->status_bar_raw_height * scale;
+        win->status_bar_node->desc.height = win->status_bar_height;
+        win->status_bar_node->dirty |= CA_DIRTY_LAYOUT | CA_DIRTY_CONTENT;
+        win->statusbar_needs_rebuild = true;
+    }
+    if (win->root) win->root->dirty |= CA_DIRTY_LAYOUT | CA_DIRTY_CONTENT;
 }
 
 void ca_ui_init(Ca_Instance *inst)
@@ -219,17 +262,9 @@ void ca_ui_update(Ca_Instance *inst)
         Ca_Window *win = CA_POOL_AT(inst->windows, Ca_Window, i);
         if (!win->in_use || !win->root || ca_pool_slot_count(&win->node_pool) == 0) continue;
 
-        /* 1. Deferred scale rescale — applied once at frame-start so that
-              static nodes built during ca_ui_begin (never reconciled) pick up
-              the new ui_scale without corrupting layout values mid-slider-drag.
-              Skipped while a drag is active on this window; the accumulated
-              ratio fires on the first frame after the drag ends. */
-        if (win->pending_scale_ratio > 0.0f && !win->drag_node) {
-            float ratio = win->pending_scale_ratio;
-            win->pending_scale_ratio = 0.0f;
-            if (win->content_root)
-                rescale_nodes(win->content_root, ratio);
-        }
+        /* 1. Scale change requested during a drag — applied on the first
+              frame after the drag ends. */
+        if (!win->drag_node) ca_ui_commit_scale(win);
 
         /* 2. Transition tick — update animated properties, mark dirty */
         ca_profile_begin(inst, "Platform UI Transitions");

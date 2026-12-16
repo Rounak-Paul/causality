@@ -159,6 +159,7 @@ void ca_node_system_shutdown(Ca_Window *win)
         Ca_Node *node = CA_POOL_AT(win->node_pool, Ca_Node, i);
         if (node->builder_effect) ca_effect_destroy(node->builder_effect);
         ca_css_destroy(node->scoped_stylesheet);
+        CA_FREE(node->inline_css);
         ca_dyn_array_destroy(&node->transition_storage);
         ca_motion_node_destroy(node);
         CA_FREE(node->children);
@@ -391,6 +392,8 @@ static void free_subtree(Ca_Node *node)
     ca_motion_node_destroy(node);
     ca_css_destroy(node->scoped_stylesheet);
     node->scoped_stylesheet = NULL;
+    CA_FREE(node->inline_css);
+    node->inline_css = NULL;
     /* Clear any window-level pointers that reference this node, otherwise
        input handlers will dereference a freed slot next frame (UAF). */
     if (node->window) {

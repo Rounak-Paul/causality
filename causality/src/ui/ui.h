@@ -14,5 +14,9 @@ void ca_ui_shutdown(Ca_Instance *inst);
 bool ca_ui_window_init(Ca_Window *win);
 void ca_ui_window_shutdown(Ca_Window *win);
 
+/* Apply win->pending_ui_scale: switch ui_scale and rescale the already built
+   tree together. Must not run while a drag is active on the window. */
+void ca_ui_commit_scale(Ca_Window *win);
+
 /* Called every frame inside ca_instance_tick, before ca_renderer_frame. */
 void ca_ui_update(Ca_Instance *inst);

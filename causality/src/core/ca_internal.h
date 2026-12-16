@@ -797,6 +797,9 @@ struct Ca_Node {
        Valid only when has_base_desc is true (apply_css ran). */
     Ca_NodeDesc   base_desc;
     bool          has_base_desc;
+    /* Owned copy of the builder's inline_style, so every later re-resolve
+       applies it over the cascade like the first one did. NULL when none. */
+    char         *inline_css;
     float         x, y, w, h;     /* computed by layout pass         */
     Ca_Window    *window;
     Ca_Node      *parent;
@@ -1466,9 +1469,9 @@ struct Ca_Window {
     /* Cached copy of the instance-wide UI scale for fast per-window rendering.
        Do not treat this as independently configurable per window. */
     float         ui_scale;
-    /* When non-zero, the static content tree needs to be rescaled by this
-       ratio at the start of the next frame (deferred to avoid mid-drag corruption). */
-    float         pending_scale_ratio;
+    /* Requested UI scale not applied yet (0 = none). It replaces ui_scale and
+       rescales the content tree in one step — see ca_ui_commit_scale(). */
+    float         pending_ui_scale;
 
     /* Input state (updated by the backend each tick) */
     double        mouse_x, mouse_y;

@@ -600,6 +600,21 @@ static void apply_widget_text_color(Ca_Node *node, uint32_t color)
     }
 }
 
+/* Keep an owned copy of a node's inline style for later re-resolves. */
+static void store_inline_css(Ca_Node *node, const char *inline_css)
+{
+    const bool has = inline_css && inline_css[0] != '\0';
+    if (has ? (node->inline_css && strcmp(node->inline_css, inline_css) == 0)
+            : !node->inline_css)
+        return;
+    CA_FREE(node->inline_css);
+    node->inline_css = NULL;
+    if (!has) return;
+    const size_t size = strlen(inline_css) + 1u;
+    node->inline_css = CA_MALLOC(size);
+    if (node->inline_css) memcpy(node->inline_css, inline_css, size);
+}
+
 /* Resolve CSS styles and apply to a node descriptor + set node metadata.
    Inline (nonzero) descriptor values take precedence over CSS.
 
@@ -634,6 +649,7 @@ static void apply_css(Ca_Node *node, Ca_NodeDesc *nd,
        changes without losing those widget-specific writes. */
     node->base_desc     = *nd;
     node->has_base_desc = true;
+    store_inline_css(node, inline_css);
 
     Ca_Instance *instance = g_ctx.window->instance;
     bool have_sheet = instance->system_stylesheet || instance->stylesheet;
@@ -724,6 +740,10 @@ void ca_widget_reapply_css(Ca_Node *node)
     ca_style_resolve_layers(instance->system_stylesheet, instance->stylesheet,
                             node, (Ca_ElementType)node->elem_type,
                             node->classes, &rs);
+    /* The cached previous style excludes the inline one; add it to both so
+       the layout diff below compares like with like. */
+    ca_css_apply_inline(node->inline_css, &rs);
+    if (have_prev) ca_css_apply_inline(node->inline_css, &prev);
 
     /* Scale CSS-resolved pixel values (matches apply_css). Use the node's
        own window scale directly since g_ctx may not be active here. */
@@ -792,36 +812,34 @@ void ca_widget_reapply_css(Ca_Node *node)
     ca_motion_reassert(node, ca_platform_time());
 }
 
-void ca_widget_refresh_css(Ca_Node *node)
+/* Rebuild a node's whole descriptor the way its constructor did: the pre-CSS
+   snapshot, then CSS for its current classes and its inline style, then the
+   widget's own size defaults. The runtime hidden/disabled state is kept, and is in place before
+   resolving so :enabled / :disabled rules match it. `resolved` receives the
+   scaled style (all zero without a stylesheet). Marks nothing dirty. */
+static void rebuild_desc(Ca_Node *node, Ca_ResolvedStyle *resolved)
 {
-    if (!node || !node->in_use || !node->window || !node->has_base_desc) return;
     Ca_Instance *instance = node->window->instance;
-    if (!instance || (!instance->system_stylesheet && !instance->stylesheet)) return;
-
-    /* Called only from ca_instance_refresh_styles (a global stylesheet
-       swap/hot-reload, not a per-frame path) — the per-node style cache
-       keys on hover/active/focus/disabled/scoped-stylesheet/classes, not on
-       the author/system stylesheet contents, so a cache hit here would
-       silently keep pre-swap resolved values on any node whose pseudo-state
-       happens to match what was cached before. Force a fresh resolve. */
-    node->style_cache_valid = false;
-
     const Ca_NodeDesc old = node->desc;
-    node->desc = node->base_desc;
-
-    Ca_ResolvedStyle resolved;
-    ca_style_resolve_layers(instance->system_stylesheet, instance->stylesheet,
-                            node, (Ca_ElementType)node->elem_type,
-                            node->classes, &resolved);
-    scale_resolved_style(&resolved, node->window->ui_scale);
-
-    uint32_t text_color = 0u;
-    ca_style_apply_to_node(&resolved, &node->desc, &text_color);
-    apply_widget_text_color(node, text_color);
-    ca_motion_store(node, &resolved);
-
+    node->desc = node->has_base_desc ? node->base_desc : (Ca_NodeDesc){0};
     node->desc.hidden = old.hidden;
     node->desc.disabled = old.disabled;
+
+    *resolved = (Ca_ResolvedStyle){0};
+    uint32_t text_color = 0u;
+    const bool have_sheet = instance && (instance->system_stylesheet || instance->stylesheet);
+    if (have_sheet || node->inline_css) {
+        if (have_sheet)
+            ca_style_resolve_layers(instance->system_stylesheet, instance->stylesheet,
+                                    node, (Ca_ElementType)node->elem_type,
+                                    node->classes, resolved);
+        ca_css_apply_inline(node->inline_css, resolved);
+        scale_resolved_style(resolved, node->window->ui_scale);
+        ca_style_apply_to_node(resolved, &node->desc, &text_color);
+        ca_motion_store(node, resolved);
+    }
+    apply_widget_text_color(node, text_color);
+    node->desc.hidden = old.hidden;
     if (node->widget_type == CA_WIDGET_TREENODE)
         node->desc.height = old.height;
 
@@ -847,6 +865,25 @@ void ca_widget_refresh_css(Ca_Node *node)
     }
     if (node->elem_type == CA_ELEM_HR && node->desc.height <= 0.0f)
         node->desc.height = scale;
+}
+
+void ca_widget_refresh_css(Ca_Node *node)
+{
+    if (!node || !node->in_use || !node->window || !node->has_base_desc) return;
+    Ca_Instance *instance = node->window->instance;
+    if (!instance || (!instance->system_stylesheet && !instance->stylesheet)) return;
+
+    /* Called only from ca_instance_refresh_styles (a global stylesheet
+       swap/hot-reload, not a per-frame path) — the per-node style cache
+       keys on hover/active/focus/disabled/scoped-stylesheet/classes, not on
+       the author/system stylesheet contents, so a cache hit here would
+       silently keep pre-swap resolved values on any node whose pseudo-state
+       happens to match what was cached before. Force a fresh resolve. */
+    node->style_cache_valid = false;
+
+    const Ca_NodeDesc old = node->desc;
+    Ca_ResolvedStyle resolved;
+    rebuild_desc(node, &resolved);
 
     if (content_desc_changed(&old, &node->desc)) node->dirty |= CA_DIRTY_CONTENT;
     if (layout_desc_changed(&old, &node->desc)) node->dirty |= CA_DIRTY_LAYOUT;
@@ -1443,40 +1480,14 @@ static void node_set_style(Ca_Node *node, const char *style,
     /* Snapshot pre-CSS desc for dirty detection */
     Ca_NodeDesc old_desc = node->desc;
 
-    /* Reset desc so CSS values aren't blocked by stale inline values.
-       Preserve hidden/disabled which are orthogonal to CSS classes. */
-    bool was_hidden   = node->desc.hidden;
-    bool was_disabled = node->desc.disabled;
-    memset(&node->desc, 0, sizeof(node->desc));
-    node->desc.hidden   = was_hidden;
-    node->desc.disabled = was_disabled;
+    const uint32_t old_text_color = out_text_color ? *out_text_color : 0u;
 
-    /* Reset text color so CSS can re-apply it */
-    uint32_t old_text_color = out_text_color ? *out_text_color : 0;
-    if (out_text_color) *out_text_color = 0;
-
-    /* Update classes and re-resolve CSS */
     snprintf(node->classes, CA_NODE_CLASS_MAX, "%s", new_classes);
-
-    Ca_Instance *instance = node->window->instance;
-    if (instance && (instance->system_stylesheet || instance->stylesheet)) {
-        Ca_ResolvedStyle rs;
-        float scale = node->window->ui_scale;
-        ca_style_resolve_layers(instance->system_stylesheet, instance->stylesheet,
-                                node, (Ca_ElementType)node->elem_type,
-                                node->classes, &rs);
-        scale_resolved_style(&rs, scale);
-
-        uint32_t dummy_color = 0;
-        ca_style_apply_to_node(&rs, &node->desc,
-                               out_text_color ? out_text_color : &dummy_color);
-
-        ca_motion_store(node, &rs);
-
-        if ((rs.set_mask & (1ULL << CA_CSS_PROP_DISPLAY)) &&
-            rs.display == CA_CSS_DISPLAY_NONE)
-            node->desc.hidden = true;
-    }
+    Ca_ResolvedStyle rs;
+    rebuild_desc(node, &rs);
+    if ((rs.set_mask & (1ULL << CA_CSS_PROP_DISPLAY)) &&
+        rs.display == CA_CSS_DISPLAY_NONE)
+        node->desc.hidden = true;
 
     /* Dirty detection against old state */
     if (content_desc_changed(&old_desc, &node->desc))
