@@ -16,5 +16,8 @@ a part, `all` selects a whole element per click, and buttons are excluded unless
 - Input: drag (auto-scrolls past the viewport), double and triple click, Shift+click, primary+C/A.
   Public API: `ca_text_selection_active/copy/select_all/clear`. Tests: `test_text_selection` in
   `ca_input_capture_tests.c`.
-- Known painter gap: wrapped labels drop leading spaces on a line, so code is drawn without its
-  indentation. Copied text keeps it.
+- Wrapped labels keep the spaces that indent a line: `ca_text_indent` (font.h) is shared by
+  `measure_wrapped_text_height`, `paint_text_wrapped` and `wrapped_fragments`, which must agree. Only the
+  text's start and a newline begin such a line; a soft wrap returns to the margin, and a word too wide for
+  the room after the indentation breaks between glyphs. Test: `test_wrapped_indentation` in
+  `ca_font_grid_tests.c`. Inline flows collapse whitespace as HTML does.

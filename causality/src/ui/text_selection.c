@@ -213,22 +213,28 @@ static void wrapped_fragments(Ca_Node *label, const char *text, const TextFont *
     float used = 0.0f;
     Fragment word = {.label = label, .x = left, .y = label->y + desc->padding_top, .h = height};
     float x = left;
+    bool line_start = true;
     const char *p = text;
     while (*p) {
+        const char *begin = p;
+        if (line_start) used = ca_text_indent(&p, space);
+        bool joined = !line_start && used > 0.0f;
+        float available = line_start ? room - used : room;
         const char *end = p;
         float width = 0.0f;
         while (*end && *end != ' ' && *end != '\n') width += advance(font, ca_utf8_decode(&end));
-        bool split = width > room;
-        if (used > 0.0f && (split || used + space + width > room)) {
+        bool split = width > available;
+        if (joined && (split || used + space + width > room)) {
             word.y += height;
             x = left;
             used = 0.0f;
-        } else if (used > 0.0f) {
+        } else if (joined) {
             x += space;
             used += space;
         }
-        word.begin = (uint32_t)(p - text);
+        word.begin = (uint32_t)(begin - text);
         word.x = x;
+        if (line_start) x += used;
         while (p < end) {
             const char *next = p;
             float glyph = advance(font, ca_utf8_decode(&next));
@@ -250,10 +256,10 @@ static void wrapped_fragments(Ca_Node *label, const char *text, const TextFont *
         word.end = (uint32_t)(after - text);
         word.w = fminf(x - word.x + space * (float)(after - end), left + room - word.x);
         if ((uint32_t)(end - text) > word.begin) report(&word, context);
-        if (*p == '\n') {
+        line_start = *p == '\n';
+        if (line_start) {
             word.y += height;
             x = left;
-            used = 0.0f;
         }
         if (*p) ++p;
     }

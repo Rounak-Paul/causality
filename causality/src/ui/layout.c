@@ -75,23 +75,30 @@ static float measure_wrapped_text_height(Ca_Node *node)
     float max_w = node->w - node->desc.padding_left - node->desc.padding_right;
     if (max_w < 1.0f) return 0.0f;
 
+    float space_adv = glyph_adv(tier, ' ', cs, desired_size);
     float cur_line_w = 0.0f;
+    bool line_start = true;
     int line_count = 1;
     const char *p = txt;
     while (*p) {
+        if (line_start) cur_line_w = ca_text_indent(&p, space_adv);
+        bool joined = !line_start && cur_line_w > 0.0f;
+        float room = line_start ? max_w - cur_line_w : max_w;
         const char *word_start = p;
         float word_w = 0.0f;
         while (*p && *p != ' ' && *p != '\n') {
             uint32_t cp = ca_utf8_decode(&p);
             word_w += glyph_adv(tier, cp, cs, desired_size);
         }
-        float space_adv = glyph_adv(tier, ' ', cs, desired_size);
-        float with_space = (cur_line_w > 0.0f) ? cur_line_w + space_adv + word_w : word_w;
-        if (word_w > max_w) {
-            /* A word wider than a line starts its own line and breaks
-               between glyphs, matching paint_text_wrapped(). */
-            if (cur_line_w > 0.0f) line_count++;
-            cur_line_w = 0.0f;
+        float with_space = cur_line_w + (joined ? space_adv : 0.0f) + word_w;
+        if (word_w > room) {
+            /* A word wider than a line starts its own line, after any
+               indentation, and breaks between glyphs, matching
+               paint_text_wrapped(). */
+            if (joined) {
+                line_count++;
+                cur_line_w = 0.0f;
+            }
             for (const char *q = word_start; q < p;) {
                 float adv = glyph_adv(tier, ca_utf8_decode(&q), cs, desired_size);
                 if (cur_line_w > 0.0f && cur_line_w + adv > max_w) {
@@ -100,14 +107,15 @@ static float measure_wrapped_text_height(Ca_Node *node)
                 }
                 cur_line_w += adv;
             }
-        } else if (cur_line_w > 0.0f && with_space > max_w) {
+        } else if (joined && with_space > max_w) {
             line_count++;
             cur_line_w = word_w;
         } else {
             cur_line_w = with_space;
         }
-        if (*p == '\n') { line_count++; cur_line_w = 0; p++; }
-        else if (*p == ' ') { p++; }
+        line_start = *p == '\n';
+        if (line_start) line_count++;
+        if (*p) p++;
     }
 
     return node->desc.padding_top + line_height * line_count + node->desc.padding_bottom;

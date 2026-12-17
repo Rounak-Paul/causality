@@ -230,6 +230,15 @@ static inline uint32_t ca_utf8_decode(const char **pp)
     return cp;
 }
 
+/* Skip the spaces that indent a line of wrapped text and return their width. Only the start of the
+   text and the character after a newline begin such a line; a soft wrap does not. */
+static inline float ca_text_indent(const char **pp, float space_advance)
+{
+    float width = 0.0f;
+    for (; **pp == ' '; ++*pp) width += space_advance;
+    return width;
+}
+
 bool ca_font_create(Ca_Instance *inst, float content_scale,
                     Ca_Font *out_font,
                     const char *regular_path, const char *bold_path);

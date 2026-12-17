@@ -2,7 +2,7 @@
 // Copyright 2026 Causality contributors.
 
 /* ca_font_grid_tests.c — codepoint cell widths and monospace grid snapping
- * of glyphs borrowed from the fallback font layers.
+ * of glyphs borrowed from the fallback font layers, and the cells wrapped text lands in.
  *
  * Whitebox: includes font.c to rasterise through the real atlas pages and
  * face-resolution chain without a GPU (the Vulkan upload is never reached).
@@ -10,6 +10,9 @@
 
 #include "../src/pch.h"
 #include "../src/renderer/font.c"
+#include "../src/ui/paint.c"
+#include "layout.h"
+#include "widget.h"
 
 #include <math.h>
 
@@ -186,12 +189,71 @@ static bool test_grid_snapping(void)
     return true;
 }
 
+/** Lay out and paint a wrapped label, then check each glyph's column and row against expected cells. */
+static bool check_wrapped_cells(Ca_Instance *instance, const char *text, float columns,
+                                const int (*cells)[2], uint32_t count, int rows)
+{
+    Ca_Window window = { .instance = instance, .ui_scale = 1.0f };
+    CHECK(ca_node_system_init(&window) && ca_node_root(&window));
+    ca_widget_ctx_enter(&window);
+    ca_reconcile_begin((Ca_Div *)window.root);
+    Ca_Label *label = ca_text(&(Ca_TextDesc){ .text = text, .wrap = true });
+    ca_div_end();
+    ca_widget_ctx_leave();
+    CHECK(label && label->node);
+    Ca_Node *node = label->node;
+    node->desc.font_size = 14.0f;
+    node->desc.line_height = 20.0f;
+    Ca_FontTier *tier = ca_font_select_tier_for_size(instance->font, 14.0f, false);
+    const float cell = glyph_adv(tier, ' ', 1.0f, 14.0f);
+    window.root->desc.width = node->desc.width = columns * cell + 0.5f;
+    ca_layout_pass(&window);
+    CHECK(fabsf(node->h - 20.0f * (float)rows) < 0.5f);
+
+    window.draw_cmd_count = 0;
+    paint_text_wrapped(&window, instance->font, node, text, 0xFFFFFFFFu);
+    CHECK(fabsf(node->content_h - node->h) < 0.5f);
+    CHECK(window.draw_cmd_count == count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const Ca_DrawCmd *cmd = &window.draw_cmds[i];
+        const int column = (int)floorf((cmd->x + cmd->w * 0.5f - node->x) / cell);
+        const int row = (int)floorf((cmd->y + cmd->h * 0.5f - node->y) / 20.0f);
+        if (column != cells[i][0] || row != cells[i][1]) {
+            fprintf(stderr, "glyph %u of \"%s\": cell %d,%d, expected %d,%d\n", i, text,
+                    column, row, cells[i][0], cells[i][1]);
+            return false;
+        }
+    }
+    ca_node_system_shutdown(&window);
+    return true;
+}
+
+/** Wrapped text keeps the spaces that indent a line, and a soft wrap still returns to the margin. */
+static bool test_wrapped_indentation(void)
+{
+    Ca_Font font;
+    CHECK(make_font(&font, 1.0f));
+    Ca_Instance instance = { .font = &font };
+    static const int lines[][2] = { {0, 0}, {4, 1}, {6, 1}, {2, 3} };
+    static const int wrapped[][2] = { {2, 0}, {3, 0}, {5, 0}, {6, 0}, {0, 1}, {1, 1}, {2, 1} };
+    static const int split[][2] = { {3, 0}, {4, 0}, {5, 0}, {0, 1}, {1, 1} };
+    static const int single[][2] = { {1, 0} };
+    bool ok = check_wrapped_cells(&instance, "n\n    n n\n\n  n", 20.0f, lines, 4, 4) &&
+              check_wrapped_cells(&instance, "  nn nn nnn", 8.0f, wrapped, 7, 2) &&
+              check_wrapped_cells(&instance, "   nnnnn", 6.0f, split, 5, 2) &&
+              check_wrapped_cells(&instance, " n", 6.0f, single, 1, 1);
+    ca_widget_ctx_release_instance(&instance);
+    free_font(&font);
+    return ok;
+}
+
 int main(void)
 {
     bool ok = true;
     ok = test_cell_widths() && ok;
     ok = test_terminal_symbols_resolve() && ok;
     ok = test_grid_snapping() && ok;
+    ok = test_wrapped_indentation() && ok;
     printf("%s\n", ok ? "ca_font_grid_tests passed" : "ca_font_grid_tests FAILED");
     return ok ? 0 : 1;
 }

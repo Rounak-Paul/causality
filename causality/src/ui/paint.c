@@ -1624,34 +1624,12 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
 
     float space_adv = glyph_adv(tier, ' ', cs, desired_size);
 
-    /* First pass: determine line breaks (word wrap). */
-    float cur_line_w = 0.0f;
-    int line_count = 1;
-    const char *p = text;
-    while (*p) {
-        const char *word_start = p;
-        float word_w = 0.0f;
-        while (*p && *p != ' ' && *p != '\n') {
-            uint32_t cp = ca_utf8_decode(&p);
-            word_w += glyph_adv(tier, cp, cs, desired_size);
-        }
-        float with_space = (cur_line_w > 0.0f) ? cur_line_w + space_adv + word_w : word_w;
-        if (cur_line_w > 0.0f && with_space > max_w) {
-            line_count++;
-            cur_line_w = word_w;
-        } else {
-            cur_line_w = with_space;
-        }
-        if (*p == '\n') { line_count++; cur_line_w = 0; p++; }
-        else if (*p == ' ') { p++; }
-    }
-
-    /* Second pass: emit glyphs line by line */
     float start_y = node->y + node->desc.padding_top
                     + (tier->ascent * metric_scale + tier->descent * metric_scale) * 0.5f
                     + line_height * 0.5f;
     float left_x  = node->x + node->desc.padding_left;
-    cur_line_w = 0.0f;
+    float cur_line_w = 0.0f;
+    bool line_start = true;
     int cur_line = 0;
 
     /* Keep xpos fractional so bilinear coverage sampling preserves smooth
@@ -1678,8 +1656,15 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
 
     ClipRect node_clip = text_clip_for_node(node);
 
-    p = text;
+    const char *p = text;
     while (*p) {
+        if (line_start) {
+            cur_line_w = ca_text_indent(&p, space_adv);
+            xpos += cur_line_w;
+            glyph_raster_xpos += cur_line_w * line_cs_eff;
+        }
+        bool joined = !line_start && cur_line_w > 0.0f;
+        float room = line_start ? max_w - cur_line_w : max_w;
         /* Measure next word */
         const char *wp = p;
         float word_w = 0.0f;
@@ -1687,10 +1672,9 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
             uint32_t cp = ca_utf8_decode(&wp);
             word_w += glyph_adv(tier, cp, cs, desired_size);
         }
-        float with_space = (cur_line_w > 0.0f) ? cur_line_w + space_adv + word_w : word_w;
-        /* A word wider than a line starts its own line and breaks between glyphs. */
-        bool split_word = word_w > max_w;
-        if (cur_line_w > 0.0f && (split_word || with_space > max_w)) {
+        /* A word wider than a line starts its own line, after any indentation, and breaks between glyphs. */
+        bool split_word = word_w > room;
+        if (joined && (split_word || cur_line_w + space_adv + word_w > max_w)) {
             paint_text_decoration(win, node, tier, metric_scale, line_cs_eff,
                                   line_start_raster / line_cs_eff,
                                   glyph_raster_xpos / line_cs_eff,
@@ -1702,7 +1686,7 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
             line_start_raster = glyph_raster_xpos;
             baseline_y = start_y + line_height * cur_line;
         } else {
-            if (cur_line_w > 0.0f) {
+            if (joined) {
                 xpos += space_adv;
                 glyph_raster_xpos += space_adv * line_cs_eff;
                 cur_line_w += space_adv;
@@ -1764,21 +1748,19 @@ static void paint_text_wrapped(Ca_Window *win, Ca_Font *font,
             xpos += adv;
             glyph_raster_xpos += pc->xadvance;
         }
-        if (*p == '\n') {
+        line_start = *p == '\n';
+        if (line_start) {
             paint_text_decoration(win, node, tier, metric_scale, line_cs_eff,
                                   line_start_raster / line_cs_eff,
                                   glyph_raster_xpos / line_cs_eff,
                                   baseline_y, rgba, node_clip);
             cur_line++;
-            cur_line_w = 0;
             xpos = left_x;
             glyph_raster_xpos = snap_text_position(left_x * line_cs_eff, line_cs_eff, font->display_scale);
             line_start_raster = glyph_raster_xpos;
             baseline_y = start_y + line_height * cur_line;
-            p++;
-        } else if (*p == ' ') {
-            p++;
         }
+        if (*p) p++;
     }
     paint_text_decoration(win, node, tier, metric_scale, line_cs_eff,
                           line_start_raster / line_cs_eff,
